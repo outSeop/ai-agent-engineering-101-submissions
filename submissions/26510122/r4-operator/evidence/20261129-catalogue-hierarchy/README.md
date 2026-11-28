@@ -1,0 +1,9 @@
+Catalogue hierarchy: genuine single readonly tool
+
+Existing customer-offers source and paired public-stock oracle are read; the existing trading DB/wallet/procurement and operating services were not changed by this generation work. Full source category-array prefixes and full confirmed product rows are emitted with explicit byte capacity. There is no customer sentence/intent/alias grammar parser or per-product Model categorization. The operating one-call Decisions flow is a separate HOST integration owned and validated by the root operator.
+
+Versions1/2 and the readonly fixture PermissionError are preserved as unadmitted attempts.3 was emitted by the SAME original R4 Mind through actual Toolbox.forge; requested development model Codex6.2Sol, upstream reported model unavailable. Never reattribute it to classroom authorship.3 SDK selftest passed on its first forge. Independent NoKit kernel replay of its original tests also passed, with source4 unchanged; that replay is not an ordinary SDK/ASGI or actual Model canary.
+
+3 adds the strict original public-stock oracle: both fixed snapshots, exact raw hash and timestamps, unique canonical pair, available status and exact price/expiry; missing/mismatched/ambiguous oracle fails closed, including empty selections. Renderer emits group IDs and all0..12 selected products (max3/group), no reservation, payment right or whole-condition guarantee. Unknown extra attributes remain unknown.
+
+The private original Model messages/reasoning, original private logs and actual customers are not exported or edited. Developer bridge1352240 was stopped only after exact owner/start/cmdline/idle verification;19003 closed, production processes signalled0. Root operator records subsequent current142/Decisions/SDKASGI/runtime outcomes separately; no operational publication, sale or settlement success is claimed here.
