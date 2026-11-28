@@ -109,4 +109,17 @@ class LifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'snapshot_changed'):self.answer(model,text)
         self.assertEqual(model.calls,1);self.assertEqual(self.operations,['prepare'])
 
+    def test_decisions_capacity_uses_single_classroom_call_before_api(self):
+        self.prepared['rows']=[['G'+format(i+1,'08x'),'B','합성 테스트 상품',0,1000,None,1] for i in range(201)]
+        class Model:
+            calls=0
+            def complete(obj,*args,**kwargs):obj.calls+=1;return '{"groups":[]}'
+        class Decisions:
+            def evaluate(obj,*args,**kwargs):raise AssertionError('over-capacity API must not be called')
+        model=Model()
+        flow=single.ScopedSingleInquiry(self.catalogue,self.worker,Path('/unused'),provider='decisions',decisions_client=Decisions())
+        with patch.object(single,'stock_bytes',return_value=self.stock):out=flow.answer('생활용품 있나요',model,timeout=40)
+        self.assertEqual(model.calls,1);self.assertEqual(out['provider'],'classroom')
+        self.assertEqual(self.operations,['prepare','render'])
+
 if __name__=='__main__':unittest.main()

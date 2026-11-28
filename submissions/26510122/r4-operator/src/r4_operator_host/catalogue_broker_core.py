@@ -427,6 +427,13 @@ class Broker:
                     # Suggested alternatives never become an implicit purchase
                     # target. Only a literal, verified original SKU may persist.
                     saved = bool(remember(facts if exact_target else []))
+                event("model", {"action": "select_public_candidates", "provider": result["provider"],
+                                "Model_calls": 1, "coverage_complete": False,
+                                "groups": [{"category_id": group["category_id"], "status": group["status"],
+                                            "selected_skus": [item["sku"] for item in group["selected"]],
+                                            "unverified_condition_count": len(group["unverified_conditions"])
+                                            if group["unverified_conditions"] is not None else None}
+                                           for group in result["selection"]["groups"]]})
                 event("tool", {"action": "single_inquiry", "validation": "verified_public_renderer", "method": "single_inquiry",
                                "provider": result["provider"], "source_rows": result["source_rows"],
                                "snapshot": result["snapshot"], "Model_calls": 1,
