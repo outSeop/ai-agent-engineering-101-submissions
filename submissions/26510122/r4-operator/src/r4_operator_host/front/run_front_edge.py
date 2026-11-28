@@ -121,6 +121,22 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
    scope.alternatives=alternative_module.ScopedAlternatives(scope,worker,data_state/'stock-state.json')
    return scope
   options={**options,'catalogue_source_factory':alternatives_factory}
+ if 'catalogue_hierarchy' in auxiliary and options_override is None:
+  transport=load('verified_readonly_hierarchy_transport',bundle/'public_alternatives_host.py')
+  inquiry=load('verified_single_inquiry_host',bundle/'single_inquiry_host.py')
+  from card_source_read_lane import safe_directory
+  state=op/'runtime/native-customer-context'
+  scratch=safe_directory(safe_directory(state)/'scratch')
+  catalogue_pins={Path(n).name:v for n,v in meta['file_sha256'].items() if n.startswith('catalogue/')}
+  record=auxiliary['catalogue_hierarchy']
+  worker=transport.BoundedAlternatives(bundle/'catalogue',catalogue_pins,bundle/record['directory'],record['files'],op/'kit',scratch,tool='catalogue_hierarchy')
+  worker.verify(official)
+  previous_factory=options['catalogue_source_factory']
+  def hierarchy_factory(execute):
+   scope=previous_factory(execute)
+   scope.single_inquiry=inquiry.ScopedSingleInquiry(scope,worker,state/'stock-state.json',provider_path=op/'runtime/credentials/inquiry-provider.json',key_path=op/'runtime/credentials/openai.env')
+   return scope
+  options={**options,'catalogue_source_factory':hierarchy_factory}
  state_db=None;task_store=None
  if persistent_engine and host_state_db is None:raise ValueError('persistent engine requires private HOST database')
  if host_state_db is not None:

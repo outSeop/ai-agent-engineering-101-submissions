@@ -23,7 +23,9 @@ LEAVES = {"logic.py", "test.py", "permission.yml", "forge.json"}
 CAPABILITIES = ("wallet", "identity", "network", "write", "exec", "handles", "pay_limit")
 
 
-def native_files(source, pins, official):
+def native_files(source, pins, official, tool=TOOL):
+    if tool not in {TOOL, "catalogue_hierarchy"}:
+        raise ValueError("unreviewed read-only tool")
     safe_directory(source)
     if set(pins) != LEAVES:
         raise ValueError("alternative source pins are incomplete")
@@ -31,7 +33,7 @@ def native_files(source, pins, official):
     if any(sha256(data).hexdigest() != pins[name] for name, data in blobs.items()):
         raise ValueError("alternative source mismatch")
     forge = json.loads(blobs["forge.json"])
-    if (forge.get("tool") != TOOL or type(forge.get("version")) is not int
+    if (forge.get("tool") != tool or type(forge.get("version")) is not int
             or forge.get("sha256") != {name: digest for name, digest in pins.items() if name != "forge.json"}):
         raise ValueError("alternative forge receipt mismatch")
     metadata = official.forge_runner.parse_permission(blobs["permission.yml"].decode())
@@ -62,7 +64,10 @@ def stock_bytes(path):
 
 
 class BoundedAlternatives:
-    def __init__(self, catalogue, catalogue_pins, source, pins, kit, scratch):
+    def __init__(self, catalogue, catalogue_pins, source, pins, kit, scratch, *, tool=TOOL):
+        if tool not in {TOOL, "catalogue_hierarchy"}:
+            raise ValueError("unreviewed read-only tool")
+        self.tool = tool
         self.catalogue = catalogue
         self.catalogue_pins = dict(catalogue_pins)
         self.source = source
@@ -72,7 +77,7 @@ class BoundedAlternatives:
 
     def verify(self, official):
         verified_catalogue(self.catalogue, self.catalogue_pins)
-        native_files(self.source, self.pins, official)
+        native_files(self.source, self.pins, official, self.tool)
 
     def __call__(self, *, args, snapshot, stock, timeout):
         if (not 0 < timeout <= 5 or type(snapshot) is not bytes or not 0 < len(snapshot) <= LIMIT
@@ -88,7 +93,7 @@ class BoundedAlternatives:
         with TemporaryDirectory(prefix="r4-alternatives-", dir=self.scratch) as temporary:
             command = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), str(self.catalogue),
                        json.dumps(self.catalogue_pins), str(self.source), json.dumps(self.pins),
-                       str(self.kit), temporary]
+                       str(self.kit), temporary, self.tool]
             child = subprocess.Popen(command, cwd=temporary, env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
             try:
@@ -100,7 +105,8 @@ class BoundedAlternatives:
                     pass
                 child.communicate()
                 raise ValueError("alternative worker deadline exceeded") from None
-        if child.returncode or not 0 < len(output) <= 32768:
+        limit = 131072 if self.tool == "catalogue_hierarchy" else 32768
+        if child.returncode or not 0 < len(output) <= limit:
             raise ValueError("alternative worker unavailable")
         return json.loads(output)
 
@@ -164,6 +170,9 @@ class ScopedAlternatives:
 def main():
     catalogue, source, kit, root = (Path(sys.argv[i]).resolve(strict=True) for i in (1, 3, 5, 6))
     catalogue_pins, pins = (json.loads(sys.argv[i]) for i in (2, 4))
+    tool = sys.argv[7] if len(sys.argv) == 8 else TOOL
+    if tool not in {TOOL, "catalogue_hierarchy"}:
+        return 2
     sys.path[:0] = [str(Path(__file__).resolve().parent), str(kit)]
     import agent_kit as official
 
@@ -178,7 +187,7 @@ def main():
         return 2
     frame = json.loads(header)
     args, length = frame["args"], frame["snapshot_length"]
-    if type(length) is not int or not 0 < length <= LIMIT or args.get("op") not in {"context", "render"}:
+    if type(length) is not int or not 0 < length <= LIMIT or args.get("op") not in ({"prepare", "search", "render"} if tool == "catalogue_hierarchy" else {"context", "render"}):
         return 2
     snapshot = sys.stdin.buffer.read(length)
     stock = sys.stdin.buffer.read(LIMIT + 1)
@@ -192,7 +201,7 @@ def main():
         path.write_bytes(raw)
         path.chmod(0o400)
     for name, files in (("public_catalogue", verified_catalogue(catalogue, catalogue_pins)),
-                        (TOOL, native_files(source, pins, official))):
+                        (tool, native_files(source, pins, official, tool))):
         target = root / "tools" / name
         target.mkdir(mode=0o700, parents=True)
         for leaf, raw in files.items():
@@ -203,11 +212,11 @@ def main():
                "addresses": {}, "signer": NoWallet()}
     official.mk.LOG_FILE = None
     with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
-        result = official.Toolbox(root, context).run(TOOL, "call", args)
+        result = official.Toolbox(root, context).run(tool, "call", args)
     if not isinstance(result, dict) or set(result) != {"ok", "result"} or result["ok"] is not True:
         return 2
     encoded = json.dumps(result["result"], ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
-    if len(encoded) > 32768:
+    if len(encoded) > (131072 if tool == "catalogue_hierarchy" else 32768):
         return 2
     sys.stdout.buffer.write(encoded)
     return 0

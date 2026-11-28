@@ -407,6 +407,40 @@ class Broker:
         public_fast_path=prepared and readonly_catalogue
         step_limit=1 if prepared else 5 if readonly_catalogue else financial_step_limit
 
+
+        single_inquiry = getattr(catalogue, "single_inquiry", None) if public_fast_path and not memory else None
+        if single_inquiry is not None:
+            try:
+                self.model_used = True
+                result = single_inquiry.answer(text, self.model, timeout=max(1, expires-monotonic()))
+                phases.update(result["timings"])
+                facts = [{"sku": row["sku"], "grade": row["grade"], "preferred_price": row["price_credits"]}
+                         for row in result["products"]]
+                saved = False
+                if remember is not None:
+                    # The original continuity contract retains up to three public
+                    # references. Clear it rather than leave a stale singleton
+                    # when a larger multi-part answer cannot fit that contract.
+                    saved = bool(remember(facts if len(facts) <= 3 else []))
+                event("tool", {"action": "single_inquiry", "validation": "verified_public_renderer", "method": "single_inquiry",
+                               "provider": result["provider"], "source_rows": result["source_rows"],
+                               "snapshot": result["snapshot"], "Model_calls": 1,
+                               "selected_count": len(facts), "coverage": result["coverage"]})
+                result_kind = "hierarchy_candidates" if facts else "hierarchy_no_verified_match"
+                answer = core.respond(result["reply"])
+                answer["state"] = "input_required"
+                answer["data"] = {"payment_request": {"status": "not_issued"},
+                                  "conditions_verified": False,
+                                  "public_context_retained": saved and len(facts) <= 3}
+                return deliver(answer)
+            except Exception as exc:
+                fail_code = getattr(exc, "code", None) or type(exc).__name__
+                event("tool", {"action": "single_inquiry", "validation": "hierarchy_unavailable",
+                               "error_type": type(exc).__name__, "reason": fail_code})
+                result_kind = "hierarchy_unavailable"
+                return deliver(core.respond(
+                    "현재 재고 정보를 검증하지 못했습니다. 결제서는 발급하지 않았습니다. 잠시 후 다시 문의해 주세요."))
+
         def safe_public_result(answer, deadline):
             if monotonic()>=deadline:
                 raise CatalogueError("flow_deadline")

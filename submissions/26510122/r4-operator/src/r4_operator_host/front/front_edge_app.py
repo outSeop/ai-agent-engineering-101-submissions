@@ -10,13 +10,21 @@ _REQUEST_BUDGET=ContextVar('front_edge_request_model_budget',default=None)
 class EdgeModelBudgetExceeded(RuntimeError):pass
 class OneDecisionModel:
     def __init__(self,original):self.original=original
-    def complete(self,messages,**kwargs):
+    def run_once(self,callback,*,timeout=30):
         state=_REQUEST_BUDGET.get()
         if state is None or state['calls']>=1:raise EdgeModelBudgetExceeded('one request decision allowed')
         left=state['deadline']-time.monotonic()
         if left<=5:raise EdgeModelBudgetExceeded('request budget exhausted')
-        state['calls']+=1;options=dict(kwargs);options['timeout']=min(30,left-5,float(options.get('timeout',30)));options['max_tokens']=800
-        return self.original.complete(messages,**options)
+        state['calls']+=1
+        return callback(min(30,left-5,float(timeout)))
+    def complete(self,messages,**kwargs):
+        options=dict(kwargs)
+        options['max_tokens']=min(1200,max(1,int(options.get('max_tokens',800))))
+        def complete(limit):
+            options['timeout']=limit
+            return self.original.complete(messages,**options)
+        return self.run_once(complete,timeout=options.get('timeout',30))
+
 HOP={b'connection',b'keep-alive',b'proxy-authenticate',b'proxy-authorization',b'te',b'trailer',b'transfer-encoding',b'upgrade',b'content-length',b'content-encoding'}
 
 def capture_sdk_app(app_factory,*args,task_store=None):

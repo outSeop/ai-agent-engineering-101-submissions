@@ -82,8 +82,14 @@ def managed_classes(official, *, enable_stock=False, stock_lines=10, native_cust
     class ManagedToolbox(official.Toolbox):
         def bind_decision_model(self, model, agent):
             class DecisionModel:
-                def complete(_, messages, *, timeout=52):
-                    return model.complete(class_context(official, messages, agent), max_tokens=800 if catalogue_source_factory is not None else 700, timeout=min(timeout,52))
+                def complete(_, messages, *, timeout=52, max_tokens=800):
+                    cap = min(1200, max(1, int(max_tokens))) if catalogue_source_factory is not None else 700
+                    return model.complete(class_context(official, messages, agent), max_tokens=cap, timeout=min(timeout,52))
+                def run_once(_, callback, *, timeout=30):
+                    bounded = getattr(model, 'run_once', None)
+                    if not callable(bounded):
+                        raise RuntimeError('one-decision boundary unavailable')
+                    return bounded(callback, timeout=timeout)
             self.decision_model = DecisionModel()
 
         def decision_tool(self, details):
