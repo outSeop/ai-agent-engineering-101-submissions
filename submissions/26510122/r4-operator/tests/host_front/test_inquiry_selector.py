@@ -1,0 +1,165 @@
+"""Single-provider selection tests with untrusted synthetic model outputs."""
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/r4_operator_host"))
+from inquiry_selector import COLUMNS, SingleInquirySelector, SelectionError
+
+
+TEXT = "두유 2000크레딧 이하와 판매 중인 책상 알려주세요."
+
+
+def prepared():
+    return {
+        "status": "ready",
+        "snapshot_sha256": "a" * 64,
+        "nodes": [{"id": 1, "path": ["음료"], "parent_id": None},
+                  {"id": 2, "path": ["가구"], "parent_id": None}],
+        "columns": list(COLUMNS),
+        "rows": [["G00000001", "B", "두유 1팩", 1, 1400, 2000000000, 3],
+                 ["G00000002", "A", "책상", 2, 5000, None, 1]],
+        "unknown_attributes": ["ingredients", "warranty"],
+        "coverage": {"complete": True, "omitted": 0},
+    }
+
+
+def general_response():
+    return {"groups": [
+        {"source_span": "두유", "category_id": 1, "status": "candidates",
+         "selected": [{"sku": "G00000001", "grade": "B", "price_credits": 1400}],
+         "unverified_conditions": [
+             {"kind": "price_credits", "source_span": "2000크레딧 이하", "operator": "lte", "value": 2000},
+         ]},
+        {"source_span": "책상", "category_id": 2, "status": "unverified",
+         "selected": [], "unverified_conditions": []},
+    ]}
+
+
+class General:
+    def __init__(self, response=None):
+        self.calls = []
+        self.response = general_response() if response is None else response
+
+    def complete(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        return json.dumps(self.response)
+
+
+class Decisions:
+    def __init__(self):
+        self.calls = []
+
+    def evaluate(self, evidence, questions, *, api_key, timeout):
+        self.calls.append((evidence, questions, api_key, timeout))
+        return {"category_0": 0.98, "category_1": 0.80,
+                "candidate_0": 0.91, "candidate_1": None, "fit_0": 0.99, "fit_1": 0.1}
+
+
+class InquirySelectorTests(unittest.TestCase):
+    def test_general_model_one_call_all_public_rows_and_unknowns(self):
+        model = General()
+        original = prepared()
+        result = SingleInquirySelector(model=model).select(TEXT, original, timeout=7)
+        self.assertEqual(len(model.calls), 1)
+        messages, options = model.calls[0]
+        captured = json.loads(messages[1]["content"])
+        self.assertEqual(captured["rows"], original["rows"])
+        self.assertEqual(captured["unknown_attributes"], original["unknown_attributes"])
+        self.assertEqual(options, {"timeout": 7, "max_tokens": 1200})
+        self.assertEqual(len(result["groups"]), 2)
+        self.assertEqual(result["groups"][0]["unverified_conditions"][0]["value"], 2000)
+        self.assertEqual(result["groups"][1]["status"], "unverified")
+        self.assertEqual(result["snapshot_sha256"], "a"*64)
+        self.assertFalse(result["coverage_complete"])
+
+    def test_invented_fact_or_condition_rejected_without_retry(self):
+        for field, value in (("sku", "GFFFFFFFF"), ("grade", "C"), ("price_credits", 1399)):
+            response = general_response()
+            response["groups"][0]["selected"][0][field] = value
+            model = General(response)
+            with self.subTest(field=field), self.assertRaisesRegex(SelectionError, "invalid_selection"):
+                SingleInquirySelector(model=model).select(TEXT, prepared(), timeout=3)
+            self.assertEqual(len(model.calls), 1)
+        response = general_response()
+        response["groups"][0]["unverified_conditions"][0]["source_span"] = "원문에 없는 조건"
+        with self.assertRaisesRegex(SelectionError, "invalid_selection"):
+            SingleInquirySelector(model=General(response)).select(TEXT, prepared(), timeout=3)
+
+    def test_decisions_batches_groups_and_candidates_without_claiming_conditions(self):
+        service = Decisions()
+        result = SingleInquirySelector(decisions=service).select(TEXT, prepared(), timeout=2, api_key="fixture-only")
+        self.assertEqual(len(service.calls), 1)
+        _, questions, _, _ = service.calls[0]
+        self.assertEqual(len(questions), 6)
+        self.assertTrue(all(q["type"] == "predicate" for q in questions))
+        self.assertEqual([g["status"] for g in result["groups"]], ["candidates", "unverified"])
+        self.assertEqual([g["unverified_conditions"] for g in result["groups"]], [None, None])
+        self.assertFalse(result["coverage_complete"])
+
+    def test_missing_second_group_never_claims_complete(self):
+        partial = general_response()
+        partial["groups"].pop()
+        result = SingleInquirySelector(model=General(partial)).select(TEXT, prepared(), timeout=3)
+        self.assertFalse(result["coverage_complete"])
+
+    def test_full_inventory_evidence_keeps_142_rows_in_one_call(self):
+        catalogue = prepared()
+        representative = catalogue["rows"][0]
+        catalogue["rows"] += [[f"G{index:08x}", *representative[1:]] for index in range(3, 143)]
+        model = General()
+        SingleInquirySelector(model=model).select(TEXT, catalogue, timeout=3)
+        messages, _ = model.calls[0]
+        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(json.loads(messages[1]["content"])["rows"], catalogue["rows"])
+        self.assertEqual(len(catalogue["rows"]), 142)
+
+    def test_no_row_prefixes_do_not_take_group_slots(self):
+        catalogue = prepared()
+        catalogue["nodes"].insert(0, {"id": 3, "parent_id": None, "path": ["상품"]})
+        catalogue["nodes"][1]["parent_id"] = 3
+        catalogue["nodes"][2]["parent_id"] = 3
+        class DecisionsWithAncestor:
+            def evaluate(self, evidence, questions, **kwargs):
+                self.ids = {item["name"] for item in questions}
+                self.node_ids = [node["id"] for node in evidence["nodes"]]
+                return {name: 0.9 for name in self.ids}
+        service = DecisionsWithAncestor()
+        result = SingleInquirySelector(decisions=service).select(TEXT, catalogue, timeout=3)
+        self.assertEqual(service.node_ids, [3, 1, 2])
+        self.assertNotIn("category_0", service.ids)
+        self.assertEqual([g["category_id"] for g in result["groups"]], [1, 2])
+
+    def test_decisions_batch_over_budget_reports_failure_before_inference(self):
+        catalogue = prepared()
+        row = catalogue["rows"][0]
+        catalogue["rows"] += [[f"G{index:08x}", *row[1:]] for index in range(3, 201)]
+        service = Decisions()
+        with self.assertRaisesRegex(RuntimeError, "^question_budget_exceeded$"):
+            SingleInquirySelector(decisions=service).select(TEXT, catalogue, timeout=3)
+        self.assertEqual(service.calls, [])
+
+    def test_timeout_is_not_retried_or_replaced(self):
+        hits = []
+        class TimedOut:
+            def complete(self, messages, **options):
+                hits.append(options)
+                raise TimeoutError("private provider detail")
+        with self.assertRaisesRegex(SelectionError, "^timeout$"):
+            SingleInquirySelector(model=TimedOut()).select(TEXT, prepared(), timeout=3)
+        self.assertEqual(hits, [{"timeout": 3, "max_tokens": 1200}])
+
+    def test_one_provider_only_and_invalid_prepared_no_request(self):
+        with self.assertRaises(ValueError):
+            SingleInquirySelector(model=General(), decisions=Decisions())
+        model = General()
+        malformed = prepared()
+        malformed["rows"][0][4] = True
+        with self.assertRaisesRegex(SelectionError, "invalid_prepared_catalogue"):
+            SingleInquirySelector(model=model).select(TEXT, malformed, timeout=3)
+        self.assertEqual(model.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
