@@ -54,7 +54,7 @@ class Decisions:
     def evaluate(self, evidence, questions, *, api_key, timeout):
         self.calls.append((evidence, questions, api_key, timeout))
         return {"category_0": 0.98, "category_1": 0.80,
-                "candidate_0": 0.91, "candidate_1": None, "fit_0": 0.99, "fit_1": 0.1}
+                "candidate_0": 0.91, "candidate_1": None, "fit_0": "acceptable", "fit_1": "unknown"}
 
 
 class InquirySelectorTests(unittest.TestCase):
@@ -93,7 +93,7 @@ class InquirySelectorTests(unittest.TestCase):
         self.assertEqual(len(service.calls), 1)
         _, questions, _, _ = service.calls[0]
         self.assertEqual(len(questions), 6)
-        self.assertTrue(all(q["type"] == "predicate" for q in questions))
+        self.assertEqual([q["type"] for q in questions], ["predicate"] * 4 + ["choice"] * 2)
         self.assertEqual([g["status"] for g in result["groups"]], ["candidates", "unverified"])
         self.assertEqual([g["unverified_conditions"] for g in result["groups"]], [None, None])
         self.assertFalse(result["coverage_complete"])
@@ -115,6 +115,23 @@ class InquirySelectorTests(unittest.TestCase):
         self.assertEqual(json.loads(messages[1]["content"])["rows"], catalogue["rows"])
         self.assertEqual(len(catalogue["rows"]), 142)
 
+    def test_decisions_drops_known_conflict_but_retains_unknown_reference(self):
+        class ConflictAndUnknown:
+            calls = 0
+            def evaluate(self, evidence, questions, **kwargs):
+                self.calls += 1
+                return {"category_0": 0.99, "category_1": 0.99,
+                        "candidate_0": 0.999, "candidate_1": 0.94,
+                        "fit_0": "contradicted", "fit_1": "unknown"}
+        service = ConflictAndUnknown()
+        answer = SingleInquirySelector(decisions=service).select(TEXT, prepared(), timeout=3)
+        self.assertEqual(service.calls, 1)
+        self.assertEqual(answer["groups"][0]["selected"], [])
+        self.assertEqual(answer["groups"][0]["status"], "unverified")
+        self.assertEqual(answer["groups"][1]["selected"][0]["sku"], "G00000002")
+        self.assertIsNone(answer["groups"][1]["unverified_conditions"])
+        self.assertFalse(answer["coverage_complete"])
+
     def test_no_row_prefixes_do_not_take_group_slots(self):
         catalogue = prepared()
         catalogue["nodes"].insert(0, {"id": 3, "parent_id": None, "path": ["상품"]})
@@ -124,7 +141,7 @@ class InquirySelectorTests(unittest.TestCase):
             def evaluate(self, evidence, questions, **kwargs):
                 self.ids = {item["name"] for item in questions}
                 self.node_ids = [node["id"] for node in evidence["nodes"]]
-                return {name: 0.9 for name in self.ids}
+                return {item["name"]: 0.9 if item["type"]=="predicate" else "acceptable" for item in questions}
         service = DecisionsWithAncestor()
         result = SingleInquirySelector(decisions=service).select(TEXT, catalogue, timeout=3)
         self.assertEqual(service.node_ids, [3, 1, 2])
