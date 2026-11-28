@@ -140,7 +140,7 @@ class InquirySelectorTests(unittest.TestCase):
         class DecisionsWithAncestor:
             def evaluate(self, evidence, questions, **kwargs):
                 self.ids = {item["name"] for item in questions}
-                self.node_ids = [node["id"] for node in evidence["nodes"]]
+                self.node_ids = [node["id"] for node in evidence["categories"].values()]
                 return {item["name"]: 0.9 if item["type"]=="predicate" else "acceptable" for item in questions}
         service = DecisionsWithAncestor()
         result = SingleInquirySelector(decisions=service).select(TEXT, catalogue, timeout=3)
@@ -156,6 +156,31 @@ class InquirySelectorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "^question_budget_exceeded$"):
             SingleInquirySelector(decisions=service).select(TEXT, catalogue, timeout=3)
         self.assertEqual(service.calls, [])
+
+    def test_decisions_identifies_each_of_142_rows_by_stable_key(self):
+        catalogue = prepared()
+        row = catalogue["rows"][0]
+        catalogue["rows"] += [[f"G{index:08x}", *row[1:]] for index in range(3, 143)]
+        class Capture:
+            calls = 0
+            def evaluate(self, evidence, questions, **kwargs):
+                self.calls += 1
+                self.evidence, self.questions = evidence, questions
+                return {item["name"]: 0.9 if item["type"] == "predicate" else "unknown" for item in questions}
+        service = Capture()
+        SingleInquirySelector(decisions=service).select(TEXT, catalogue, timeout=3)
+        self.assertEqual(service.calls, 1)
+        self.assertEqual(len(service.questions), 286)
+        products = service.evidence["products"]
+        self.assertEqual(len(products), 142)
+        questions = {q["name"]: q["instructions"] for q in service.questions}
+        for index, row in enumerate(catalogue["rows"]):
+            key = f"{row[0]}|{row[1]}|{row[4]}"
+            self.assertEqual(products[key], dict(zip(COLUMNS, row)))
+            self.assertIn(repr(key), questions[f"candidate_{index}"])
+            self.assertIn(repr(key), questions[f"fit_{index}"])
+        self.assertIn(repr("2"), questions["category_1"])
+        self.assertNotIn("rows", service.evidence)
 
     def test_timeout_is_not_retried_or_replaced(self):
         hits = []
