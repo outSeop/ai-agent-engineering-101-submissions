@@ -29,3 +29,10 @@
 `seller_marketing_host.py`는 기존 셀러의 idle 홍보 tick을 동기 내부 호출로 이어 준다. 원 SDK Mind와 운영 Market 모델이 대상 글·상품·등급·게시 여부를 선택하고 native 도구가 현재 재고·가격·기한과 중복/게시 한도를 재검증한다. 별도의 주기 루프나 예약 작업을 추가하지 않는다. 작업 저널과 강제 종료 기한은 중복 실행과 늦은 게시를 막고, 미확정 게시 결과는 원 게시 도구가 복구한다. 기존 판매·매입·마일리지 장부를 대체하지 않는다.
 
 릴리스 명세 v1은 계속 지원한다. v2는 기존 runtime 파일을 대체할 수 없는 HOST 확장과, 원 forge 기록에 맞는 native 네 파일을 추가한다. 시장 업무 도구의 소스는 빌더가 수정하지 않는다. 내부 소유 정책과 인증 토큰은 비공개 상태 경로에만 두며 Git에 넣지 않는다.
+
+
+## 일반 문의 단일 판단 경로 (2026-11-29)
+
+single_inquiry_host.py는 읽기 전용 native 준비·한 provider 호출·현재 facts 재검증을 연결한다. inquiry_selector.py는 전체 계층과 명시적 상품 키를 전달하고, decisions.py는 고정 OpenAI endpoint와 전체 요청 마감시간을 관리한다. 금융·계정·기존 지칭은 원 보호 경로를 유지한다. source4/caps/NoWallet 검증은 기존 bounded transport를 재사용한다. provider와 키 값은 비공개 runtime 설정에만 둔다. 일반 조회가 API 질문 한도를 넘으면 호출 전에 수업 모델을 선택해 전체 후보를 자르지 않고 최대1회 예산을 유지한다.
+
+결과·한계·실제 원4건 비교는 R4_SINGLE_INQUIRY_20261129.md, 현재 운영은 SERVER_CODEX_HANDOFF.md의 최신 항목을 따른다. 공개 단위 회귀는 python -B -m unittest discover -s tests/host_front로 실행한다. 실제 고객 원문을 공개 fixture로 넣지 않는다.
