@@ -1,3 +1,9 @@
+Latest isolated native4 source
+
+Version4 corrects only parse_stock for the authoritative producer grouping by SKU/grade/state: repeated samepair/samestate remains malformed, while different valid states exclude only that ambiguous pair and preserve unrelated stock. All other function/class AST is identical to3, with the same empty render/group IDs/total12/group3/full source/hash/reservation/price/expiry/clock/capability rules. Genuine original Mind/forge4 SDK selftest passed; original selftests replayed with a NoKit trap passed in0.3091seconds with source4 bytes unchanged. These are native source/isolated checks, not an operational deployment, operating Model/ASGI or trading outcome. Development helper1355261 was stopped only after exact owned PID/start/cmdline/idle verification; port19003 closed, operating processes signalled0. Original3 and earlier attempts remain byte-preserved.
+
+Historical generation evidence follows.
+
 Catalogue hierarchy: genuine single readonly tool
 
 Existing customer-offers source and paired public-stock oracle are read; the existing trading DB/wallet/procurement and operating services were not changed by this generation work. Full source category-array prefixes and full confirmed product rows are emitted with explicit byte capacity. There is no customer sentence/intent/alias grammar parser or per-product Model categorization. The operating one-call Decisions flow is a separate HOST integration owned and validated by the root operator.
