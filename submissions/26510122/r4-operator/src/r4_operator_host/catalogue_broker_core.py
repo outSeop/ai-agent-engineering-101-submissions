@@ -408,20 +408,25 @@ class Broker:
         step_limit=1 if prepared else 5 if readonly_catalogue else financial_step_limit
 
 
-        single_inquiry = getattr(catalogue, "single_inquiry", None) if public_fast_path and not memory else None
+        single_inquiry = getattr(catalogue, "single_inquiry", None) if public_fast_path and not memory and mask(text) == text else None
         if single_inquiry is not None:
             try:
-                self.model_used = True
-                result = single_inquiry.answer(text, self.model, timeout=max(1, expires-monotonic()))
+                self.model_used = False
+                remaining = expires - monotonic()
+                if remaining <= 0:
+                    raise CatalogueError("flow_deadline")
+                result = single_inquiry.answer(text, self.model, timeout=remaining)
+                self.model_used = bool(getattr(self.model, "calls", result["model_calls"]))
                 phases.update(result["timings"])
                 facts = [{"sku": row["sku"], "grade": row["grade"], "preferred_price": row["price_credits"]}
                          for row in result["products"]]
                 saved = False
+                exact_target = (len(facts) == 1 and len(explicit_skus) == 1
+                                and facts[0]['sku'].upper() == next(iter(explicit_skus)).upper())
                 if remember is not None:
-                    # The original continuity contract retains up to three public
-                    # references. Clear it rather than leave a stale singleton
-                    # when a larger multi-part answer cannot fit that contract.
-                    saved = bool(remember(facts if len(facts) <= 3 else []))
+                    # Suggested alternatives never become an implicit purchase
+                    # target. Only a literal, verified original SKU may persist.
+                    saved = bool(remember(facts if exact_target else []))
                 event("tool", {"action": "single_inquiry", "validation": "verified_public_renderer", "method": "single_inquiry",
                                "provider": result["provider"], "source_rows": result["source_rows"],
                                "snapshot": result["snapshot"], "Model_calls": 1,
@@ -431,9 +436,11 @@ class Broker:
                 answer["state"] = "input_required"
                 answer["data"] = {"payment_request": {"status": "not_issued"},
                                   "conditions_verified": False,
-                                  "public_context_retained": saved and len(facts) <= 3}
+                                  "public_context_retained": saved and exact_target,
+                                  "reference_only": not exact_target}
                 return deliver(answer)
             except Exception as exc:
+                self.model_used = bool(getattr(self.model, "calls", False))
                 fail_code = getattr(exc, "code", None) or type(exc).__name__
                 event("tool", {"action": "single_inquiry", "validation": "hierarchy_unavailable",
                                "error_type": type(exc).__name__, "reason": fail_code})

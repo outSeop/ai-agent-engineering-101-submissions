@@ -91,13 +91,41 @@ class ScopedSingleInquiry:
         else:
             raise CatalogueError("invalid_provider")
         timings["model_seconds"] = monotonic() - begin
-        # Re-read the paired observations after inference. Never use a menu whose
-        # source or reservation projection changed while a model was deciding.
-        newest, _ = self.catalogue.supplier()
-        if newest != raw or stock_bytes(self.stock_path) != stock:
-            raise CatalogueError("snapshot_changed")
         items = [{"group_id": group["group_id"], **item}
                  for group in selection["groups"] for item in group["selected"]]
+        decision_snapshot = snapshot
+        newest, new_document = self.catalogue.supplier()
+        fresh_stock = stock_bytes(self.stock_path)
+        # A regular observation refresh must not fail an otherwise unchanged
+        # selection. Rebind only immutable selected identity; native render
+        # rechecks current paired reservations, grade, price and expiry.
+        if newest != raw:
+            if not items:
+                raise CatalogueError("snapshot_changed")
+            old_nodes = {node['id']: node['path'] for node in prepared['nodes']}
+            old_rows = {(row[0].upper(), row[1], row[4]): (row[2], old_nodes.get(row[3]))
+                        for row in prepared['rows']}
+            for item in items:
+                key = item['sku'].upper(), item['grade'], item['price_credits']
+                units = [u for u in new_document['units']
+                         if (u['sku'].upper(),u['grade'],u['price_credits']) == key
+                         and u['state'] == 'available']
+                if not units or any((u['name'],u['category_path']) != old_rows[key] for u in units):
+                    raise CatalogueError("snapshot_changed")
+        try:
+            pair = json.loads(fresh_stock)
+            if (pair['schema'] != 'outseop-r4.public-stock-state.v1'
+                    or pair['snapshot'] != sha256(newest).hexdigest()
+                    or pair['observed_at'] != new_document['observed_at']
+                    or pair['valid_until'] != new_document['valid_until']):
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            raise CatalogueError("snapshot_changed") from None
+        raw, document, stock = newest, new_document, fresh_stock
+        observed, valid = document['observed_at'], document['valid_until']
+        snapshot = sha256(raw).hexdigest()
+        if not observed <= clock() < valid:
+            raise CatalogueError("cache_stale")
         begin = monotonic()
         result = invoke({"op": "render", "snapshot_sha256": snapshot, "items": items})
         timings["render_seconds"] = monotonic() - begin
@@ -127,11 +155,11 @@ class ScopedSingleInquiry:
         if len(reply) > 9000 or monotonic() - started >= timeout or not observed <= clock() < valid:
             raise CatalogueError("flow_deadline")
         facts = result.get("products", [])
-        expected = {(item['sku'].upper(), item['grade'], item['price_credits']) for item in items}
+        expected = {(item['group_id'], item['sku'].upper(), item['grade'], item['price_credits']) for item in items}
         if (not isinstance(facts, list) or len(facts) != len(expected)
-                or {(row['sku'].upper(), row['grade'], row['price_credits']) for row in facts} != expected):
+                or {(row['group_id'], row['sku'].upper(), row['grade'], row['price_credits']) for row in facts} != expected):
             raise CatalogueError("hierarchy_render_failed")
         return {"reply": reply, "products": facts, "payment_request": {"status": "not_issued"},
-                "snapshot": snapshot, "provider": provider, "model_calls": 1,
+                "snapshot": snapshot, "decision_snapshot": decision_snapshot, "provider": provider, "model_calls": 1,
                 "source_rows": len(prepared["rows"]), "coverage": prepared["coverage"],
                 "selection": selection, "timings": timings}

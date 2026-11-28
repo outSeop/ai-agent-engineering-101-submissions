@@ -14,8 +14,8 @@ import single_inquiry_host as single
 class LifecycleTests(unittest.TestCase):
     def setUp(self):
         self.raw=b'fixed-public-source'
-        self.stock=b'paired-public-stock'
         self.snapshot=hashlib.sha256(self.raw).hexdigest()
+        self.stock=json.dumps({'schema':'outseop-r4.public-stock-state.v1','snapshot':self.snapshot,'observed_at':100,'valid_until':250,'rows':[]}).encode()
         self.document={'observed_at':100,'valid_until':250}
         self.catalogue=type('Catalogue',(),{'supplier':lambda _: (self.raw,self.document),'clock':lambda _:101})()
         self.prepared={'status':'ready','observed_at':100,'valid_until':250,'as_of':101,
@@ -30,7 +30,7 @@ class LifecycleTests(unittest.TestCase):
             if kw['args']['op']=='prepare':return self.prepared
             refs=kw['args']['items']
             return {'status':'rendered','snapshot_sha256':self.snapshot,'reply':'검증된 합성 테스트 안내',
-                    'products':[{'sku':r['sku'],'grade':r['grade'],'price_credits':r['price_credits']} for r in refs],
+                    'products':[{'group_id':r['group_id'],'sku':r['sku'],'grade':r['grade'],'price_credits':r['price_credits']} for r in refs],
                     'payment_request':{'status':'not_issued'},'conditions_verified':False}
         self.worker=worker
     def model(self,selected=True):
@@ -73,6 +73,40 @@ class LifecycleTests(unittest.TestCase):
         model=Model()
         with patch.object(single,'stock_bytes',return_value=self.stock):
             with self.assertRaisesRegex(single.SelectionError,'timeout'):self.answer(model,'생활용품 있나요')
+        self.assertEqual(model.calls,1);self.assertEqual(self.operations,['prepare'])
+
+    def rotation(self,changed_name=False):
+        text,model=self.model()
+        old_unit={'sku':'G00000001','grade':'B','price_credits':1000,'name':'합성 테스트 칫솔',
+                  'category_path':['생활용품'],'state':'available','expires_at':None}
+        newer={'observed_at':101,'valid_until':251,'units':[dict(old_unit)]}
+        if changed_name:newer['units'][0]['name']='다른 상품으로 변경'
+        newraw=json.dumps(newer).encode()
+        pair=json.dumps({'schema':'outseop-r4.public-stock-state.v1','snapshot':hashlib.sha256(newraw).hexdigest(),
+                         'observed_at':101,'valid_until':251,'rows':[]}).encode()
+        readings=iter([(self.raw,self.document),(newraw,newer)])
+        self.catalogue.supplier=lambda:next(readings)
+        self.catalogue.clock=lambda:102
+        original=self.worker
+        def rotated_worker(**kw):
+            if kw['args']['op']=='prepare':return original(**kw)
+            self.assertEqual(kw['snapshot'],newraw);self.assertEqual(kw['stock'],pair)
+            self.operations.append('render')
+            return {'status':'rendered','snapshot_sha256':hashlib.sha256(newraw).hexdigest(),
+                    'reply':'새 관측에서 확인한 사실',
+                    'products':[{'group_id':r['group_id'],'sku':r['sku'],'grade':r['grade'],'price_credits':r['price_credits']} for r in kw['args']['items']],
+                    'payment_request':{'status':'not_issued'},'conditions_verified':False}
+        self.worker=rotated_worker
+        return text,model,pair
+    def test_metadata_rotation_revalidates_selection_without_second_model(self):
+        text,model,pair=self.rotation()
+        with patch.object(single,'stock_bytes',side_effect=[self.stock,pair]):out=self.answer(model,text)
+        self.assertEqual(model.calls,1);self.assertEqual(self.operations,['prepare','render'])
+        self.assertNotEqual(out['snapshot'],out['decision_snapshot'])
+    def test_changed_product_identity_during_rotation_is_rejected(self):
+        text,model,pair=self.rotation(True)
+        with patch.object(single,'stock_bytes',side_effect=[self.stock,pair]):
+            with self.assertRaisesRegex(ValueError,'snapshot_changed'):self.answer(model,text)
         self.assertEqual(model.calls,1);self.assertEqual(self.operations,['prepare'])
 
 if __name__=='__main__':unittest.main()

@@ -85,6 +85,9 @@ def managed_classes(official, *, enable_stock=False, stock_lines=10, native_cust
                 def complete(_, messages, *, timeout=52, max_tokens=800):
                     cap = min(1200, max(1, int(max_tokens))) if catalogue_source_factory is not None else 700
                     return model.complete(class_context(official, messages, agent), max_tokens=cap, timeout=min(timeout,52))
+                @property
+                def calls(_):
+                    return getattr(model, "calls", 0)
                 def run_once(_, callback, *, timeout=30):
                     bounded = getattr(model, 'run_once', None)
                     if not callable(bounded):

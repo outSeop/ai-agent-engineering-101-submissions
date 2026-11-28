@@ -10,6 +10,10 @@ _REQUEST_BUDGET=ContextVar('front_edge_request_model_budget',default=None)
 class EdgeModelBudgetExceeded(RuntimeError):pass
 class OneDecisionModel:
     def __init__(self,original):self.original=original
+    @property
+    def calls(self):
+        state=_REQUEST_BUDGET.get()
+        return state["calls"] if state is not None else 0
     def run_once(self,callback,*,timeout=30):
         state=_REQUEST_BUDGET.get()
         if state is None or state['calls']>=1:raise EdgeModelBudgetExceeded('one request decision allowed')
