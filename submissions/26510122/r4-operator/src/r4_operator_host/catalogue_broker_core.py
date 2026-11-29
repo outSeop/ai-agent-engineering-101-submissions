@@ -515,8 +515,11 @@ class Broker:
                     if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
                         raise ValueError("invalid conditional tool response")
                     self.model_used = bool(getattr(self.model, "calls", False))
-                    result_kind = "conditional_checkout_result"
-                    event("tool", {"action": "conditional_checkout", "validation": "native_result"})
+                    data = answer.get("data")
+                    signed = isinstance(data, dict) and isinstance(data.get("checkout_jwt"), str) and bool(data["checkout_jwt"])
+                    result_kind = "signed_checkout" if signed else "conditional_checkout_hold"
+                    event("tool", {"action": "conditional_checkout", "validation": result_kind,
+                                   "customer_channel": "signed_checkout" if signed else "customer_text"})
                     return deliver(answer)
                 except Exception:
                     self.model_used = bool(getattr(self.model, "calls", False))

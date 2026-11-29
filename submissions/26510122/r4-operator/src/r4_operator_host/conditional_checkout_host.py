@@ -155,3 +155,62 @@ class ConditionalCheckout:
         # Native issuer independently verifies coverage, provenance and authority.
         return self.invoke({"op": "execute", "snapshot": prepared["snapshot"], "text": text,
                             "decision": decision, "broker": private}, timeout=remaining())
+
+
+TOOL = "conditional_checkout"
+FILES = {"logic.py", "test.py", "permission.yml", "forge.json"}
+PRIOR_V2 = {
+    "logic.py": "17008c6f11a53acaa32d634a91e75d1ffa9c2517998e4710b013dd8572d7b067",
+    "test.py": "f7551d26f42088ac2e52ee45b524f234a0f048d5a65a81e320840e047301af42",
+    "permission.yml": "e4ccc3316d7a5afe68047022741b6a0c0eeca0676949befc3eba06f52e3d540e",
+    "forge.json": "a71fcdd741944a1efcff0b2f7f48fe1b2dcbe7372cf644ad74633b803c964524",
+}
+SIGN_ONLY = {
+    "network": ["market.ourolabs.ai", "rpc-testnet.maroo.io"],
+    "write": ["state/r4-benefits", "state/r4-conditional-checkout"],
+    "identity": ["shop"],
+    "wallet": ["sign_jwt"],
+    "timeout": 45,
+}
+
+
+def pinned_conditional_tool(official, bundle, root, record, read_input, toolbox):
+    """Bind the reviewed signer-only tool without publishing it in model tool lists."""
+    from hashlib import sha256
+
+    if (not isinstance(record, dict) or set(record) != {"tool", "version", "directory", "files"}
+            or record["tool"] != TOOL or record["directory"] != TOOL or record["version"] != 3
+            or not isinstance(record["files"], dict) or set(record["files"]) != FILES):
+        raise ValueError("invalid conditional native binding")
+    folder = bundle / TOOL
+    prior = root / "tools/.deprecated/conditional_checkout@2"
+
+    def verify():
+        blobs = {name: read_input(folder / name) for name in FILES}
+        hashes = {name: sha256(content).hexdigest() for name, content in blobs.items()}
+        receipt = json.loads(blobs["forge.json"])
+        if (hashes != record["files"] or receipt.get("tool") != TOOL or receipt.get("version") != 3
+                or receipt.get("sha256") != {name: hashes[name] for name in FILES - {"forge.json"}}):
+            raise ValueError("conditional native provenance mismatch")
+        permission = official.forge_runner.parse_permission(blobs["permission.yml"].decode("utf-8"))
+        if permission.get("version") != 3 or permission.get("permission") != SIGN_ONLY:
+            raise ValueError("conditional native capability mismatch")
+        if any(sha256(read_input(prior / name)).hexdigest() != digest for name, digest in PRIOR_V2.items()):
+            raise ValueError("conditional native dependency mismatch")
+
+    verify()
+
+    def invoke(args, *, timeout):
+        operation = args.get("op")
+        if operation not in ("prepare", "execute") or timeout < (15 if operation == "execute" else 1):
+            raise ValueError("conditional tool cannot fit the remaining budget")
+        verify()
+        box = toolbox()
+        if box.root != root:
+            raise ValueError("conditional toolbox root mismatch")
+        result = official.Toolbox.run(box, TOOL, "call", args, d=folder)
+        if not result.get("ok") or not isinstance(result.get("result"), dict):
+            raise RuntimeError("conditional tool response unavailable")
+        return result["result"]
+
+    return invoke

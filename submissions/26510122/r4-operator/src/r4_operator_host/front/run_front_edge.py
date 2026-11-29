@@ -137,6 +137,14 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
    scope.single_inquiry=inquiry.ScopedSingleInquiry(scope,worker,state/'stock-state.json',provider_path=op/'runtime/credentials/inquiry-provider.json',key_path=op/'runtime/credentials/openai.env')
    return scope
   options={**options,'catalogue_source_factory':hierarchy_factory}
+ if 'conditional_checkout' in auxiliary and options_override is None:
+  conditional=load('verified_conditional_checkout_host',bundle/'conditional_checkout_host.py')
+  invoke=conditional.pinned_conditional_tool(official,bundle,root,auxiliary['conditional_checkout'],protected,lambda:box)
+  def conditional_factory(execute, source_factory=options['catalogue_source_factory']):
+   scope=source_factory(execute)
+   scope.conditional_checkout=conditional.ConditionalCheckout(invoke)
+   return scope
+  options={**options,'catalogue_source_factory':conditional_factory}
  state_db=None;task_store=None
  if persistent_engine and host_state_db is None:raise ValueError('persistent engine requires private HOST database')
  if host_state_db is not None:

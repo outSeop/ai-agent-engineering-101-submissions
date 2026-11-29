@@ -82,3 +82,49 @@ class ConditionalCheckoutTests(unittest.TestCase):
         self.assertTrue(matches_conditional_request("소비기한을 확인할 때까지 결제서 발급하지 마세요."))
         self.assertTrue(matches_conditional_request("원두 200g이고 7560원이면 결제서 부탁합니다."))
         self.assertFalse(matches_conditional_request("원두 200g 가격만 안내해 주세요."))
+
+    def test_binding_checks_pinned_tool_and_dependency_before_sdk_dispatch(self):
+        from hashlib import sha256
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from conditional_checkout_host import SIGN_ONLY, pinned_conditional_tool
+
+        root = Path("/fixture")
+        bundle = root / "bundle"
+        active = bundle / "conditional_checkout"
+        prior = root / "tools/.deprecated/conditional_checkout@2"
+        blobs = {"logic.py": b"logic", "test.py": b"test", "permission.yml": b"permissions"}
+        hashes = {name: sha256(data).hexdigest() for name, data in blobs.items()}
+        blobs["forge.json"] = json.dumps({"tool":"conditional_checkout", "version":3, "sha256":hashes}).encode()
+        record = {"tool":"conditional_checkout", "version":3, "directory":"conditional_checkout",
+                  "files":{name:sha256(data).hexdigest() for name,data in blobs.items()}}
+        dep = {name: b"prior" for name in blobs}
+        source = {active / name: content for name, content in blobs.items()}
+        source.update({prior / name: content for name, content in dep.items()})
+        calls = []
+
+        class Toolbox:
+            def run(self, name, mode, args, *, d):
+                calls.append((self, name, mode, args, d))
+                return {"ok":True, "result":{"reply":"정상 응답"}}
+
+        config = {"version":3, "permission":dict(SIGN_ONLY)}
+        official = SimpleNamespace(Toolbox=Toolbox, forge_runner=SimpleNamespace(parse_permission=lambda _: config))
+        box = Toolbox()
+        box.root = root
+        with patch("conditional_checkout_host.PRIOR_V2",
+                   {name:sha256(data).hexdigest() for name,data in dep.items()}):
+            transport = pinned_conditional_tool(official, bundle, root, record, source.__getitem__, lambda: box)
+            with self.assertRaises(ValueError):
+                transport({"op":"execute"}, timeout=14)
+            self.assertEqual(transport({"op":"execute"}, timeout=20), {"reply":"정상 응답"})
+            self.assertEqual(calls, [(box, "conditional_checkout", "call", {"op":"execute"}, active)])
+            source[prior / "logic.py"] = b"tampered"
+            with self.assertRaises(ValueError):
+                transport({"op":"execute"}, timeout=20)
+            source[prior / "logic.py"] = dep["logic.py"]
+            config["permission"]["wallet"] = ["sign_jwt", "pay"]
+            with self.assertRaises(ValueError):
+                transport({"op":"execute"}, timeout=20)
+            self.assertEqual(len(calls), 1)
