@@ -94,7 +94,7 @@ class ConditionalCheckout:
     def __init__(self, invoke, *, clock=time):
         self.invoke, self.clock = invoke, clock
 
-    def answer(self, text, model, *, timeout, model_timeout, broker, public_text):
+    def answer(self, text, model, *, timeout, model_timeout, broker, public_text, target_skus=()):
         deadline = monotonic() + timeout
 
         def remaining():
@@ -122,8 +122,10 @@ class ConditionalCheckout:
                     or row["expires_at"] is not None and type(row["expires_at"]) is not int):
                 raise ValueError("invalid conditional preparation row")
         rows = {_identity(row) for row in source}
-        payload = json.dumps({"inquiry": public_text, "as_of": prepared["observed_at"], "rows": source},
-                             ensure_ascii=False, separators=(",", ":"))
+        targets = {sku.upper() for sku in target_skus}
+        payload = json.dumps({"inquiry": public_text, "as_of": prepared["observed_at"],
+                                  "rows": source, "target_skus": sorted(targets)},
+                                 ensure_ascii=False, separators=(",", ":"))
         if len(payload.encode()) > 120000:
             raise ValueError("conditional evidence too large")
         raw = model.complete([{"role": "system", "content": SYSTEM},
@@ -131,6 +133,9 @@ class ConditionalCheckout:
                              timeout=min(model_timeout, remaining()) if model_timeout is not None else remaining(),
                              max_tokens=1200)
         decision = _decision(raw, public_text, rows)
+        if decision["item"] is not None and targets and (len(targets) != 1
+                or decision["item"]["sku"].upper() not in targets):
+            raise ValueError("conditional target mismatch")
         if not self.clock() < prepared["valid_until"]:
             raise ValueError("conditional preparation expired")
         # Native issuer independently verifies coverage, provenance and authority.

@@ -499,7 +499,7 @@ class Broker:
 
 
         conditional = getattr(catalogue, "conditional_checkout", None)
-        if (conditional is not None and not explicit_skus and not prior_memory
+        if (conditional is not None
                 and not ({"payment", "fee", "offer"} & scoped.keys())
                 and not REFUND.search(text)
                 and core.parse(text)[0] not in {"balance", "wait", "paid", "cancel", "profile"}):
@@ -508,7 +508,8 @@ class Broker:
                 try:
                     answer = conditional.answer(
                         text, self.model, timeout=expires-monotonic(), model_timeout=self.model_seconds,
-                        public_text=mask(text),
+                        public_text=mask(text), target_skus=explicit_skus or (
+                            {prior_memory["sku"]} if prior_memory else set()),
                         broker={key: scoped[key] for key in ("right", "wait", "observation", "commit") if key in scoped},
                     )
                     if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):

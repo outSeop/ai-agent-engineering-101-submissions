@@ -21,6 +21,7 @@ def run(runtime, protected_fixture=None):
             ("catalogue_broker.py","broker_public_catalogue_host_candidate.py"),
             ("catalogue_broker_core.py","catalogue_broker_core.py"),
             ("public_alternatives_host.py","public_alternatives_host.py"),
+            ("conditional_checkout_host.py","conditional_checkout_host.py"),
         ):
             shutil.copyfile(CURRENT/source,overlay/target)
         shutil.copyfile(runtime/"HOST-CONTEXT.json",overlay/"HOST-CONTEXT.json")
@@ -97,7 +98,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
     question="초콜릿 재고와 가격을 알려주세요."
 
     def run_case(text,action=selection,matched=0,rendered=None,with_feature=True,continuity=None,menu=None,
-                 legacy_inventory=None, stock_update=None, source_changed=False, stock_problem=None, expired=False, expected_lookup=None):
+                 legacy_inventory=None, stock_update=None, source_changed=False, stock_problem=None, expired=False, expected_lookup=None, conditional=None):
         requests=[]
         legacy=[]
         remembered=[]
@@ -117,6 +118,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
             assert args["action"]=="context"
             return {"outcome":"context","inventory":[dict(row,stock_status="available")] if legacy_inventory is None else legacy_inventory}
         scope=Scope(matched,worker)
+        scope.conditional_checkout=conditional
         scope.expected_lookup=expected_lookup
         scope.allow_hold_render=action["action"] in ("explain_checkout_hold","quote_and_send")
         scope.stock_update=stock_update or {}
@@ -287,6 +289,25 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
     unknown, _, legacy, _, _ = run_case(explicit_defer, respond, expected_lookup=lookup)
     assert "현재 판매 조건을 확인하지 못했습니다" in unknown["reply"]
     assert unknown["data"]["payment_request"] == {"status":"not_issued"} and legacy == ["context"]
+    class ConditionalFixture:
+        def __init__(self, sku):
+            self.sku = sku
+            self.calls = 0
+
+        def answer(self, text, model, **kwargs):
+            self.calls += 1
+            assert kwargs["target_skus"] == {self.sku}
+            model.complete([{"role":"user","content":json.dumps({"customer":kwargs["public_text"]})}])
+            return {"reply":"전용 도구의 조건부 보류.", "state":"input_required",
+                    "data":{"payment_request":{"status":"not_issued"}}}
+
+    for text, memory in ((explicit_defer, None), ("그거 " + defer, durable)):
+        lane = ConditionalFixture(row["sku"])
+        answer, _, legacy, _, _ = run_case(text, hold, matched=1, continuity=memory, conditional=lane)
+        assert lane.calls == 1 and not legacy and answer["reply"] == "전용 도구의 조건부 보류."
+    lane = ConditionalFixture(row["sku"])
+    _, _, legacy, _, _ = run_case("구매 G00000001", quote, matched=1, conditional=lane)
+    assert not lane.calls and legacy == ["context","quote_and_send"]
     actual_guard_passed=False
     if protected_fixture is not None:
         frozen=json.loads(protected_fixture.read_bytes())
@@ -303,7 +324,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         _,_,legacy,_,_=run_case(row["sku"]+" 구매할게요. 결제서를 보내주세요.",quote,matched=1,legacy_inventory=[])
         assert legacy==["context","quote_and_send"]
         actual_guard_passed=True
-    return {"synthetic_groups_passed":38,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
+    return {"synthetic_groups_passed":41,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
 
 def main():
     parser=argparse.ArgumentParser()
