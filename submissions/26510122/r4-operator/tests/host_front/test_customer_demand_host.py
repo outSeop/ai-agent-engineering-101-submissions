@@ -47,13 +47,15 @@ class Model:
         response = {"events": [
             {"event_ref": row["event_ref"], "interpretation": {
                 "groups": [{"relation": "any_of", "items": [
-                    {"product_phrase": "강아지 사료", "canonical": "반려견 사료", "queries": ["사료"]},
-                    {"product_phrase": "배변 패드", "canonical": "반려동물 배변 패드", "queries": ["패드"]},
+                    {"product_phrase": "강아지 사료", "canonical": "강아지 사료", "queries": ["강아지 사료"]},
+                    {"product_phrase": "배변 패드", "canonical": "배변 패드", "queries": ["배변 패드"]},
                 ]}],
                 "constraints": [{"kind": "price_max", "source_span": "3만원", "value": "3만원"}],
                 "intent": "conditional_purchase",
             }} for row in data["events"]
         ]}
+        if self.outcome == "split":
+            response["events"][0]["interpretation"]["groups"][0]["items"][0]["queries"] = ["강아지", "사료"]
         if self.outcome == "invalid":
             response["events"][0]["interpretation"]["constraints"][0]["value"] = 30000
         return json.dumps(response)
@@ -129,7 +131,7 @@ class CollectorTests(unittest.TestCase):
 
     def test_unclassified_and_native_failures_are_retryable(self):
         reader = lambda _: dataset([("one", NOW - 200, True, "held")])
-        for outcome in ("timeout", "invalid"):
+        for outcome in ("timeout", "invalid", "split"):
             native = Recorder()
             result = self.run_cycle(reader, Model(outcome=outcome), native)
             self.assertEqual(result["status"], "pending_error")
@@ -149,10 +151,10 @@ class CollectorTests(unittest.TestCase):
         result = self.run_cycle(reader, model, native)
         self.assertEqual(result["pending_in_bounded_window"], 200)
         self.assertEqual(len(model.calls), 1)
-        self.assertEqual(len(native.calls), 8)
-        self.assertEqual([call["event_ref"] for call in native.calls], [event_ref(f"ref-{i}") for i in range(8)])
+        self.assertEqual(len(native.calls), 4)
+        self.assertEqual([call["event_ref"] for call in native.calls], [event_ref(f"ref-{i}") for i in range(4)])
         self.assertEqual(len({call["question_hash"] for call in native.calls}), 1)
-        self.assertEqual(len({call["event_ref"] for call in native.calls}), 8)
+        self.assertEqual(len({call["event_ref"] for call in native.calls}), 4)
         self.assertEqual(question_hash("Ａ  B"), question_hash("a b"))
 
     def test_unavailable_verification_is_never_a_verified_no_match(self):

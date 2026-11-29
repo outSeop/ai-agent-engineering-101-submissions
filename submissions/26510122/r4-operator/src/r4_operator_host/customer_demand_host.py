@@ -23,7 +23,7 @@ import unicodedata
 
 WINDOW = 24 * 60 * 60
 ANSWER_GRACE = 120
-BATCH = 8
+BATCH = 4
 BACKLOG = 200
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 INTENTS = {"inquiry", "conditional_purchase", "purchase", "other"}
@@ -34,13 +34,17 @@ SYSTEM = (
     "Do not infer identity, manufacture purchase authorization, or include names, contact information, codes, or payment details. "
     "Return exactly one JSON object with events, one entry per supplied event_ref, with interpretation. "
     "Interpretation has exactly groups, constraints, intent. Intent is inquiry, conditional_purchase, purchase, or other. "
-    "Each group has relation (any_of for alternatives, all_of for jointly wanted products) and items. "
-    "Each item has product_phrase (copy an exact positive product span from the source), canonical (short public product term), "
-    "and queries (at most three public catalogue terms). Keep 'A or B' in one any_of group. Do not split it into two request events. "
+    "Use at most four groups, each with relation (any_of for alternatives, all_of for jointly wanted products) and at most four items. "
+    "Each item has product_phrase (copy an exact positive product span from the source), canonical (that same whole "
+    "phrase with whitespace normalized), and queries (an array containing only canonical). Never split a phrase into tokens, "
+    "add aliases, or infer a narrower product. Keep A or B in one any_of group. "
+    "Do not split it into two request events. "
     "Exclude examples, negatives, hypotheticals unrelated to demand and product names suggested only by the shop. "
-    "Constraints have kind (price_max, quantity, grade, expiry, other), source_span copied verbatim, and value. "
+    "Supply up to eight constraints with kind (price_max, quantity, grade, expiry, other), source_span copied verbatim, and value. "
     "Value must be a literal string within source_span, or null if unclear. Never convert units or infer condition values. "
-    "Conditional interest remains conditional. Unrelated messages may use intent=other, groups=[], constraints=[]."
+    "Record only actual filtering requirements, such as specific quantity, price, grade, or expiry bounds. "
+    "A request to disclose product facts is not a filter. An ordinary if-in-stock checkout request is conditional_purchase, "
+    "not an extra constraint. Never infer a constraint. Unrelated messages may use intent=other, groups=[], constraints=[]."
 )
 
 
@@ -48,9 +52,12 @@ def event_ref(ref):
     return sha256(b"r4:customer-demand:event:v1\0" + ref.encode("utf-8")).hexdigest()
 
 
+def _normalize(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def question_hash(text):
-    normalized = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
-    return sha256(normalized.encode("utf-8")).hexdigest()
+    return sha256(_normalize(text).encode("utf-8")).hexdigest()
 
 
 def _timestamp(value):
@@ -130,18 +137,19 @@ def _interpretation(value, text):
         raise ValueError("invalid interpretation")
     groups, constraints, intent = value["groups"], value["constraints"], value["intent"]
     if (not isinstance(intent, str) or intent not in INTENTS or not isinstance(groups, list)
-            or len(groups) > 8 or not isinstance(constraints, list) or len(constraints) > 12):
+            or len(groups) > 4 or not isinstance(constraints, list) or len(constraints) > 8):
         raise ValueError("invalid interpretation")
     for group in groups:
         if (not isinstance(group, dict) or set(group) != {"relation", "items"}
                 or group["relation"] not in ("all_of", "any_of") or not isinstance(group["items"], list)
-                or not 1 <= len(group["items"]) <= 8):
+                or not 1 <= len(group["items"]) <= 4):
             raise ValueError("invalid interpretation")
         for item in group["items"]:
             if (not isinstance(item, dict) or set(item) != {"product_phrase", "canonical", "queries"}
-                    or not _span(item["product_phrase"], text) or not _term(item["canonical"])
-                    or not isinstance(item["queries"], list) or len(item["queries"]) > 3
-                    or any(not _term(query) for query in item["queries"])):
+                    or not _span(item["product_phrase"], text) or not 2 <= len(item["product_phrase"]) <= 100
+                    or not _term(item["canonical"]) or len(_normalize(item["canonical"])) < 2
+                    or _normalize(item["canonical"]) != _normalize(item["product_phrase"])
+                    or item["queries"] != [item["canonical"]]):
                 raise ValueError("invalid interpretation")
     for constraint in constraints:
         if (not isinstance(constraint, dict) or set(constraint) != {"kind", "source_span", "value"}
