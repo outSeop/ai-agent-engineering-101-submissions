@@ -5,6 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/r4_operator_host"))
+from decisions import DecisionsClient, DecisionsError, MAX_BYTES
 from inquiry_selector import COLUMNS, SingleInquirySelector, SelectionError
 
 
@@ -125,10 +126,10 @@ class InquirySelectorTests(unittest.TestCase):
                 evidence, questions, _, _ = service.calls[0]
                 self.assertIn(text, evidence.values())
                 instructions = {q["name"]: q["instructions"] for q in questions}
-                self.assertIn("positive information request", instructions["category_0"])
-                self.assertIn("matching SKU is relevant even when", instructions["candidate_0"])
-                self.assertIn("independent of product fit", instructions["fit_0"])
-                self.assertIn("exclusion of the product itself is a conflict", instructions["fit_0"])
+                self.assertIn("requested for purchase or information", instructions["category_0"])
+                self.assertIn("requested SKU information lookup", instructions["candidate_0"])
+                self.assertIn("does not affect fit", instructions["fit_0"])
+                self.assertIn("product exclusion is a conflict", instructions["fit_0"])
                 selected = [item for group in result["groups"] for item in group["selected"]]
                 self.assertEqual(selected, [] if excluded else [
                     {"sku": "G00000001", "grade": "B", "price_credits": 1400},
@@ -218,6 +219,31 @@ class InquirySelectorTests(unittest.TestCase):
             self.assertIn(repr(key), questions[f"fit_{index}"])
         self.assertIn(repr("2"), questions["category_1"])
         self.assertNotIn("rows", service.evidence)
+
+    def test_full_inventory_decisions_request_fits_transport_budget(self):
+        catalogue = prepared()
+        catalogue["nodes"] = [
+            {"id": index, "path": ["생활 및 식품", f"카테고리 {index}"], "parent_id": None}
+            for index in range(1, 51)
+        ]
+        catalogue["rows"] = [
+            [f"G{index:08x}", "B", f"[공개 상품] 국내산 아침식사에 어울리는 제품 190 mL × 24팩 {index}",
+             1 + index % 50, 1400, 2000000000, 3]
+            for index in range(142)
+        ]
+
+        class Capture(DecisionsClient):
+            def _bounded_response(self, request, timeout):
+                self.payload = request.data
+                raise DecisionsError("fixture_no_network")
+
+        service = Capture()
+        with self.assertRaisesRegex(DecisionsError, "fixture_no_network"):
+            SingleInquirySelector(decisions=service).select(TEXT, catalogue, timeout=3, api_key="fixture-only")
+        payload = json.loads(service.payload)
+        self.assertLessEqual(len(service.payload), MAX_BYTES)
+        self.assertEqual(len(payload["input"][0]["content"][0]["data"]["products"]), 142)
+        self.assertEqual(len(payload["questions"]), 334)
 
     def test_timeout_is_not_retried_or_replaced(self):
         hits = []
