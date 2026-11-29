@@ -33,14 +33,14 @@ class StockPrimaryMatchHostTest(unittest.TestCase):
         result = refresh_stock_primary_matches(tool, evaluate, deadline=25, clock=lambda:100, tick=lambda:10)
         self.assertEqual(result, {"status":"recorded", "model_calls":1, "pairs":3})
         self.assertEqual(len(model), 1)
-        self.assertEqual(model[0][2], 12)
+        self.assertEqual(model[0][2], 10)
         payload = json.dumps(model[0], ensure_ascii=False)
         self.assertNotIn(source["scope"], payload)
         self.assertNotIn("private-pair", payload)
         self.assertEqual(calls[-1], ({"op":"record", "scope":source["scope"],
                                       "results":[{"id":"private-pair-1","match":"different_use"},
                                                  {"id":"private-pair-2","match":"primary"},
-                                                 {"id":"private-pair-3","match":"unknown"}]}, 3))
+                                                 {"id":"private-pair-3","match":"unknown"}]}, 5))
 
     def test_unavailable_and_expired_scope_do_not_record(self):
         def forbidden(*args, **kwargs):
@@ -57,9 +57,26 @@ class StockPrimaryMatchHostTest(unittest.TestCase):
             self.assertEqual(args["op"], "prepare")
             return source
 
-        ticks = iter((0, 0, 0, 25))
+        ticks = iter((0, 0, 25))
         result = refresh_stock_primary_matches(
             prepare_only, lambda *a, **k: {"pair_0":"primary","pair_1":"unknown","pair_2":"different_use"},
             deadline=25, tick=lambda:next(ticks), clock=lambda:100)
         self.assertEqual(result["status"], "scope_expired")
         self.assertEqual(calls, ["prepare"])
+
+    def test_once_launcher_restores_argv_after_original_exit(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from stock_primary_match_once import run_existing_demand
+        source, operator = Path("/owned/run_once.py"), Path("/owned")
+        previous = sys.argv
+
+        def original(path, *, run_name):
+            self.assertEqual(run_name, "__main__")
+            self.assertEqual(sys.argv, [str(source), "--operator", str(operator),
+                                        "--manifest-sha256", "fixture-pin"])
+            raise SystemExit(0)
+
+        with patch("stock_primary_match_once.runpy", SimpleNamespace(run_path=original)):
+            run_existing_demand(source, operator, "fixture-pin")
+        self.assertIs(sys.argv, previous)

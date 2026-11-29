@@ -7,7 +7,7 @@ SKU = re.compile(r"[FG][a-fA-F0-9]{8}")
 FIELDS = {"id", "queries", "sku", "name", "category", "kind"}
 MATCHES = ("primary", "different_use", "unknown")
 MIN_MODEL_SECONDS = 3
-RECORD_SECONDS = 3
+NATIVE_SECONDS = 5
 
 
 def _text(value, limit):
@@ -17,9 +17,9 @@ def _text(value, limit):
 
 def refresh_stock_primary_matches(invoke, evaluate, *, deadline, clock=time, tick=monotonic):
     """Use the current timer's remaining time. Persist only the native validated scope."""
-    if deadline - tick() < MIN_MODEL_SECONDS + RECORD_SECONDS:
+    if deadline - tick() < MIN_MODEL_SECONDS + 2 * NATIVE_SECONDS:
         return {"status": "budget_skipped", "model_calls": 0}
-    prepared = invoke({"op": "prepare"}, timeout=min(3, deadline - tick()))
+    prepared = invoke({"op": "prepare"}, timeout=NATIVE_SECONDS)
     if isinstance(prepared, dict) and prepared.get("status") == "idle":
         return {"status": "idle", "model_calls": 0}
     if (not isinstance(prepared, dict) or prepared.get("status") != "prepared"
@@ -55,7 +55,7 @@ def refresh_stock_primary_matches(invoke, evaluate, *, deadline, clock=time, tic
                 {"value": "unknown", "description": "Evidence is insufficient to verify a primary match."},
             ],
         })
-    remaining = min(deadline-tick()-RECORD_SECONDS, prepared["valid_until"]-clock()-RECORD_SECONDS)
+    remaining = min(deadline-tick()-NATIVE_SECONDS, prepared["valid_until"]-clock()-NATIVE_SECONDS)
     if remaining < MIN_MODEL_SECONDS:
         return {"status": "budget_skipped", "model_calls": 0}
     answers = evaluate({"candidates": products}, questions, timeout=remaining)
@@ -63,11 +63,11 @@ def refresh_stock_primary_matches(invoke, evaluate, *, deadline, clock=time, tic
             or any(answer is not None and answer not in MATCHES for answer in answers.values())):
         raise ValueError("invalid stock match answers")
     remaining = min(deadline-tick(), prepared["valid_until"]-clock())
-    if remaining <= 0:
+    if remaining < NATIVE_SECONDS:
         return {"status": "scope_expired", "model_calls": 1}
     saved = invoke({"op": "record", "scope": prepared["scope"],
                     "results": [{"id": identifier, "match": answers[f"pair_{index}"] or "unknown"}
-                                for index, identifier in enumerate(ids)]}, timeout=min(RECORD_SECONDS, remaining))
+                                for index, identifier in enumerate(ids)]}, timeout=NATIVE_SECONDS)
     if not isinstance(saved, dict) or saved.get("status") not in ("recorded", "duplicate"):
         raise ValueError("stock match cache not recorded")
     return {"status": saved["status"], "model_calls": 1, "pairs": len(ids)}
