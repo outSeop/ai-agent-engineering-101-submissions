@@ -1,5 +1,19 @@
 # R4 서버 운영 인계
 
+## 최신 인계 — 2026-11-29 14:54 KST 수요 통계·매입 후보 연결 적용
+
+고객 응답과 별도로 기존 캐시의 유한 후처리가 마스킹한 최근 문의를 읽는다. OpenAI gpt-6-luna Responses가2건/1회/20초로 원문 상품·관계·명시 조건을 판단하고 genuine customer_demand1이 별도 SQLite 기록·제외·집계한다. 수업 모델 통계 시도는 시간 초과해 원형을 보존했다. 원래 수업 모델의 매입 선택과 금융 검사는 그대로다.
+
+최근24시간 완료 문의 13건/상품 관심 기록12건/점검 제외3건/분류 대기0건. 상품명 없는 조건 재확인 후속1건은새상품수요로세지않았다. 드립백·치약·칫솔 각각2건, 사료·배변패드 각각1건(같은문의의두대안). 인원이나 정산으로 세지 않는다. 새 통계 `round-4/host_inputs/customer-demand-summary.json`, 원 SQL `state/r4-demand/customer-demand.sqlite3`는 기존 benefits DB와 분리하며0700/0600이다. 원문 전문·키·Model생각은 새DB/공개증거에 넣지 않는다. 알려진 비밀값 마스킹의 범위를 넘는 개인정보 완전 제거를 주장하지 않는다.
+
+매입 native9는 원8 public source SHA675bdaa…의 후보 함수만 요청 우선으로 감싸고 원402/잔고/비용/동의/미확정 복구를 유지한다. 각 원 권한은 동일하고 도구만 원자교환했다. 기존plan/ready/intents를 지우지 않아 다음자연draft부터 반영된다. 현재 신선한 원8 금융 계산의 매입 여유0이고, 사료·패드는 중앙카탈로그에없어 지금 매입했다고 말하면 안 된다. 조건 미확인은 보수적으로 자동시험에서 보류한다.
+
+원7서비스/DB·8장부/두지갑/가격/포럼/CF보존, GetTask55/55같음. 엔진 d743421d…/router18811→engine18812 그대로다. 새 서비스/타이머/예약홍보/영구서비스재시작0, 개발CLI종료. 기존캐시 ExecStart는그대로이고 선택적 post25초·unit60초만명시했다. 호스트패키지 pin6315d732…, recorder d660dac5…, stock9 7559f4c1…. private provider파일은 runtime/credentials/customer-demand-model.json이며값은openai/gpt-6-luna, 기존openai.env를사용한다. 키는절대공개하지않는다.
+
+네트워크격리HOST61 중60통과/별도SDK1skip, 새부품24, 원8kernel6, SDK실SQLite→summary→stock9 결합과자연수집/idleAPI0확인. 실제매입·정산증가는아직미확인. 자세한 결과: [R4_DEMAND_FEEDBACK_20261129.md](R4_DEMAND_FEEDBACK_20261129.md).
+
+---
+
 ## 최신 인계 — 2026-11-29 10:08 KST 후속 구매 보호·전달 수정 적용
 
 이전 단일 문의 시험은 정상 재고 안내 뒤 재확인·구매까지 잇지 못했다. 실제 실패 원문은 별도 검증 페이지가 있는 상태에서 소비기한 근거를 확인하지 못한 모델이 사실 포함 respond를 선택했고 출력 검증에 막힌 것이다. ‘원 inventory 30행뿐이라 상품을 못 봤다’를 이 실패의 확정 원인으로 쓰지 않는다.
