@@ -98,6 +98,43 @@ class InquirySelectorTests(unittest.TestCase):
         self.assertEqual([g["unverified_conditions"] for g in result["groups"]], [None, None])
         self.assertFalse(result["coverage_complete"])
 
+    def test_readonly_sku_lookup_separates_checkout_refusal_from_product_exclusion(self):
+        class FixtureDecisions(Decisions):
+            def __init__(self, excluded):
+                super().__init__()
+                self.excluded = excluded
+
+            def evaluate(self, evidence, questions, **kwargs):
+                scores = super().evaluate(evidence, questions, **kwargs)
+                return scores | {
+                    "category_0": 0.03 if self.excluded else 0.98,
+                    "category_1": 0.01,
+                    "candidate_0": 0.03 if self.excluded else 0.99,
+                    "fit_0": "contradicted" if self.excluded else "acceptable",
+                }
+
+        for excluded, request in (
+            (False, "G00000001의 가격과 등급만 알려주세요."),
+            (True, "G00000001 상품 자체는 빼고 안내해 주세요."),
+        ):
+            text = "점검용입니다. " + request + " 구매하지 않으며 결제서는 발급하지 마세요."
+            with self.subTest(excluded=excluded):
+                service = FixtureDecisions(excluded)
+                result = SingleInquirySelector(decisions=service).select(text, prepared(), timeout=3)
+                self.assertEqual(len(service.calls), 1)
+                evidence, questions, _, _ = service.calls[0]
+                self.assertIn(text, evidence.values())
+                instructions = {q["name"]: q["instructions"] for q in questions}
+                self.assertIn("positive information request", instructions["category_0"])
+                self.assertIn("matching SKU is relevant even when", instructions["candidate_0"])
+                self.assertIn("independent of product fit", instructions["fit_0"])
+                self.assertIn("exclusion of the product itself is a conflict", instructions["fit_0"])
+                selected = [item for group in result["groups"] for item in group["selected"]]
+                self.assertEqual(selected, [] if excluded else [
+                    {"sku": "G00000001", "grade": "B", "price_credits": 1400},
+                ])
+                self.assertFalse(result["coverage_complete"])
+
     def test_missing_second_group_never_claims_complete(self):
         partial = general_response()
         partial["groups"].pop()
