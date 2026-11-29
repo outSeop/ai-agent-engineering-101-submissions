@@ -498,6 +498,33 @@ class Broker:
         step_limit=1 if prepared else 5 if readonly_catalogue else financial_step_limit
 
 
+        conditional = getattr(catalogue, "conditional_checkout", None)
+        if (conditional is not None and not explicit_skus and not prior_memory
+                and not ({"payment", "fee", "offer"} & scoped.keys())
+                and not REFUND.search(text)
+                and core.parse(text)[0] not in {"balance", "wait", "paid", "cancel", "profile"}):
+            from conditional_checkout_host import matches_conditional_request
+            if matches_conditional_request(mask(text)):
+                try:
+                    answer = conditional.answer(
+                        text, self.model, timeout=expires-monotonic(), model_timeout=self.model_seconds,
+                        public_text=mask(text),
+                        broker={key: scoped[key] for key in ("right", "wait", "observation", "commit") if key in scoped},
+                    )
+                    if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
+                        raise ValueError("invalid conditional tool response")
+                    self.model_used = bool(getattr(self.model, "calls", False))
+                    result_kind = "conditional_checkout_result"
+                    event("tool", {"action": "conditional_checkout", "validation": "native_result"})
+                    return deliver(answer)
+                except Exception:
+                    self.model_used = bool(getattr(self.model, "calls", False))
+                    result_kind = "conditional_checkout_unavailable"
+                    event("tool", {"action": "conditional_checkout", "validation": "tool_unavailable"})
+                    return deliver(core.respond(
+                        "현재 조건부 결제 처리 결과를 확인하지 못했습니다. 기존 결제서가 있다면 다시 발급을 요청하기 전에 확인해 주세요."
+                    ))
+
         single_inquiry = getattr(catalogue, "single_inquiry", None) if public_fast_path and not memory and mask(text) == text else None
         if single_inquiry is not None:
             try:

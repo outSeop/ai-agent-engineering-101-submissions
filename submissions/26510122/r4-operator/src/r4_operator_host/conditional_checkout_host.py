@@ -1,0 +1,138 @@
+"""Route conditional checkout requests to one model and the trusted issuer."""
+import json
+import re
+from time import monotonic, time
+
+DOCUMENT = re.compile(
+    r"결제\s*(?:서|권|링크)|checkout(?:_jwt)?|서명(?:된)?\s*(?:견적|청구서)", re.I
+)
+REQUEST = re.compile(
+    r"보내|발급|부탁|진행|요청|send|issue|please", re.I
+)
+CONDITIONS = re.compile(
+    r"면|경우|조건|확인|재고|소비\s*기한|유통\s*기한|포장|용량|등급|가격|"
+    r"\b(?:if|provided|verify|expiry|pack|grade|price)\b", re.I
+)
+SHA256 = re.compile(r"[a-f0-9]{64}")
+SKU = re.compile(r"[FG][a-fA-F0-9]{8}")
+TRUE_CONDITIONS = {"current_stock", "market_food_expiry", "individual_wrap", "manufacturer_expiry"}
+NUMERIC_CONDITIONS = {
+    "remaining_seconds": {"gte"},
+    "listing_weight_g": {"eq", "gte", "lte"},
+    "listing_count": {"eq", "gte", "lte"},
+    "price_credits": {"eq", "lte"},
+}
+NOT_ISSUED = {"status": "not_issued"}
+SYSTEM = (
+    "Select at most one exact product from the current evidence for this customer's conditional request. "
+    "Return only JSON with action (conditional_quote or hold), item ({sku,grade,price_credits} or null), "
+    "conditions (array of {source_span,kind,operator,value}), assent_span (verbatim span or null). "
+    "Copy literal source spans and preserve every requirement, including uncertain or unsupported conditions. "
+    "Use current_stock, market_food_expiry, individual_wrap or manufacturer_expiry with eq/true; "
+    "remaining_seconds with gte; listing_weight_g and listing_count with eq/gte/lte; "
+    "grade with eq/A/B/C; price_credits with eq/lte only for final product price before buyer fees; "
+    "or other with null/null. Do not label an all-in price as product price. "
+    "Listing titles cannot establish individual wrapping or manufacturer label proof. "
+    "Choose hold for refusal, deferral, quotation, ambiguity, absent assent, or unverified conditions. "
+    "The issuer independently verifies all requirements. Never infer assent or write a checkout document."
+)
+
+
+def matches_conditional_request(text):
+    return bool(DOCUMENT.search(text) and REQUEST.search(text) and CONDITIONS.search(text))
+
+
+def _span(text, value):
+    return isinstance(value, str) and bool(value.strip()) and value in text
+
+
+def _identity(item):
+    if (not isinstance(item, dict) or not isinstance(item.get("sku"), str)
+            or not SKU.fullmatch(item["sku"]) or item.get("grade") not in ("A", "B", "C")
+            or type(item.get("price_credits")) is not int or item["price_credits"] <= 0):
+        raise ValueError("invalid conditional item")
+    return item["sku"], item["grade"], item["price_credits"]
+
+
+def _decision(raw, text, rows):
+    if not isinstance(raw, str) or len(raw) > 16000:
+        raise ValueError("invalid conditional model response")
+    model = json.loads(raw)
+    if not isinstance(model, dict) or set(model) != {"action", "item", "conditions", "assent_span"}:
+        raise ValueError("invalid conditional decision")
+    action, item, conditions, assent = (model[k] for k in ("action", "item", "conditions", "assent_span"))
+    if action not in ("conditional_quote", "hold") or (assent is not None and not _span(text, assent)):
+        raise ValueError("invalid conditional assent")
+    if (item is not None and (not isinstance(item, dict) or set(item) != {"sku", "grade", "price_credits"}
+                              or _identity(item) not in rows)):
+        raise ValueError("unknown conditional item")
+    if action == "conditional_quote" and (item is None or assent is None or not conditions):
+        raise ValueError("incomplete conditional decision")
+    if not isinstance(conditions, list) or len(conditions) > 16:
+        raise ValueError("invalid conditional conditions")
+    for condition in conditions:
+        if not isinstance(condition, dict) or set(condition) != {"source_span", "kind", "operator", "value"}:
+            raise ValueError("invalid conditional condition")
+        span, kind, operator, value = (condition[k] for k in ("source_span", "kind", "operator", "value"))
+        if not _span(text, span) or not isinstance(kind, str):
+            raise ValueError("unknown conditional span")
+        if kind in TRUE_CONDITIONS:
+            valid = operator == "eq" and value is True
+        elif kind in NUMERIC_CONDITIONS:
+            valid = (isinstance(operator, str) and operator in NUMERIC_CONDITIONS[kind]
+                     and type(value) is int and 0 < value <= 10**12)
+        elif kind == "grade":
+            valid = operator == "eq" and value in ("A", "B", "C")
+        else:
+            valid = kind == "other" and operator is None and value is None
+        if not valid:
+            raise ValueError("invalid conditional value")
+    return model
+
+
+class ConditionalCheckout:
+    def __init__(self, invoke, *, clock=time):
+        self.invoke, self.clock = invoke, clock
+
+    def answer(self, text, model, *, timeout, model_timeout, broker, public_text):
+        deadline = monotonic() + timeout
+
+        def remaining():
+            value = deadline - monotonic()
+            if value <= 0:
+                raise TimeoutError()
+            return value
+
+        prepared = self.invoke({"op": "prepare"}, timeout=remaining())
+        if (not isinstance(prepared, dict) or prepared.get("status") != "prepared"
+                or prepared.get("payment_request") != NOT_ISSUED
+                or not isinstance(prepared.get("snapshot"), str) or not SHA256.fullmatch(prepared["snapshot"])
+                or type(prepared.get("observed_at")) is not int or type(prepared.get("valid_until")) is not int
+                or not prepared["observed_at"] <= self.clock() < prepared["valid_until"]
+                or not isinstance(prepared.get("rows"), list) or len(prepared["rows"]) > 400):
+            raise ValueError("invalid conditional preparation")
+        source = prepared["rows"]
+        fields = {"sku", "name", "grade", "price_credits", "min_price_credits",
+                  "kind", "expires_at", "food_expiry_verified"}
+        for row in source:
+            if (not isinstance(row, dict) or set(row) != fields or not isinstance(row["name"], str)
+                    or not isinstance(row["kind"], str) or type(row["food_expiry_verified"]) is not bool
+                    or type(row["min_price_credits"]) is not int
+                    or not 0 < row["min_price_credits"] <= _identity(row)[2]
+                    or row["expires_at"] is not None and type(row["expires_at"]) is not int):
+                raise ValueError("invalid conditional preparation row")
+        rows = {_identity(row) for row in source}
+        payload = json.dumps({"inquiry": public_text, "as_of": prepared["observed_at"], "rows": source},
+                             ensure_ascii=False, separators=(",", ":"))
+        if len(payload.encode()) > 120000:
+            raise ValueError("conditional evidence too large")
+        raw = model.complete([{"role": "system", "content": SYSTEM},
+                              {"role": "user", "content": payload}],
+                             timeout=min(model_timeout, remaining()) if model_timeout is not None else remaining(),
+                             max_tokens=1200)
+        decision = _decision(raw, public_text, rows)
+        if not self.clock() < prepared["valid_until"]:
+            raise ValueError("conditional preparation expired")
+        # Native issuer independently verifies coverage, provenance and authority.
+        return self.invoke({"op": "execute", "snapshot": prepared["snapshot"], "text": text,
+                            "decision": decision, "broker": dict(broker)}, timeout=remaining())

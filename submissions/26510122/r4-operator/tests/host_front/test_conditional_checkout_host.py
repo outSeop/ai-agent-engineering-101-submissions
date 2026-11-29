@@ -1,0 +1,64 @@
+"""Exercise the host handoff with a controlled issuer and model."""
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/r4_operator_host"))
+from conditional_checkout_host import ConditionalCheckout, matches_conditional_request
+
+
+class ConditionalCheckoutTests(unittest.TestCase):
+    def exercise(self, decision, *, expect_execute):
+        inquiry = "원두 200g이고 7560원이면 결제서 부탁합니다."
+        private = {"right": "fixture-private-right", "commit": "fixture-commit"}
+        item = {"sku": "G00000001", "grade": "B", "price_credits": 7560}
+        calls = []
+
+        def native(args, *, timeout):
+            calls.append(args)
+            if args["op"] == "prepare":
+                return {"status": "prepared", "snapshot": "f" * 64, "observed_at": 1, "valid_until": 100,
+                        "rows": [item | {"name": "원두 200g", "kind": "food", "expires_at": 100,
+                                         "min_price_credits": 6000, "food_expiry_verified": True}],
+                        "payment_request": {"status": "not_issued"}}
+            return {"reply": "도구 응답", "state": "input_required"}
+
+        messages = []
+        class Model:
+            def complete(self, prompts, **kwargs):
+                messages.append(prompts)
+                return json.dumps(decision)
+
+        loop = ConditionalCheckout(native, clock=lambda: 2)
+        def run():
+            return loop.answer(inquiry, Model(), public_text=inquiry, timeout=5, model_timeout=4, broker=private)
+        if expect_execute:
+            self.assertEqual(run()["reply"], "도구 응답")
+            self.assertEqual(calls[-1], {"op": "execute", "snapshot": "f" * 64, "text": inquiry,
+                                         "decision": decision, "broker": private})
+        else:
+            with self.assertRaises(ValueError):
+                run()
+            self.assertEqual([call["op"] for call in calls], ["prepare"])
+        self.assertEqual(len(messages), 1)
+        self.assertNotIn(private["right"], str(messages))
+
+    def test_verified_identity_and_original_spans_reach_native(self):
+        self.exercise({"action": "conditional_quote",
+                       "item": {"sku": "G00000001", "grade": "B", "price_credits": 7560},
+                       "assent_span": "결제서 부탁합니다",
+                       "conditions": [{"source_span": "7560원이면", "kind": "price_credits",
+                                       "operator": "eq", "value": 7560}]},
+                      expect_execute=True)
+
+    def test_invented_span_or_sku_never_reaches_native_execute(self):
+        for item, span in (({"sku": "GFFFFFFFF", "grade": "B", "price_credits": 7560}, "결제서 부탁합니다"),
+                           (None, "원문에 없는 동의")):
+            self.exercise({"action": "hold", "item": item, "assent_span": span, "conditions": []},
+                          expect_execute=False)
+
+    def test_routing_marker_does_not_require_assent(self):
+        self.assertTrue(matches_conditional_request("소비기한을 확인할 때까지 결제서 발급하지 마세요."))
+        self.assertTrue(matches_conditional_request("원두 200g이고 7560원이면 결제서 부탁합니다."))
+        self.assertFalse(matches_conditional_request("원두 200g 가격만 안내해 주세요."))
