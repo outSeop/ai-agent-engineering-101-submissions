@@ -55,10 +55,6 @@ MANUFACTURER_EXPIRY = re.compile(
     r"소비\s*기한|제조사.{0,12}(?:유통|만료|표시\s*기한)|\buse[- ]?by\b|"
     r"\bmanufacturer.{0,20}(?:expiry|expiration)\b", re.I,
 )
-EXPIRY_VERIFICATION = re.compile(
-    r"확인|검증|증빙|기준|표시|인지|인가|맞(?:으면|는지)|이상|이하|최소|최대|"
-    r"\b(?:verify|confirm|evidence|label|minim(?:um|al))\b", re.I,
-)
 CHECKOUT_HOLD_INSTRUCTION = (
     'Use explain_checkout_hold instead of respond if checkout must be held and verified item facts should be shown. '
     'Args: {"items":[{"sku":"<requested SKU>","grade":"<verified grade>"}],'
@@ -772,7 +768,7 @@ class Broker:
                 safe_args={"items":args["items"]}
             safe_args = redact(safe_args)
             event("model", {"raw": raw}, {"action": action, "args": safe_args, "decision_summary": reason})
-            if action == "quote_and_send" and MANUFACTURER_EXPIRY.search(text) and EXPIRY_VERIFICATION.search(text):
+            if action == "quote_and_send" and MANUFACTURER_EXPIRY.search(text):
                 # No original market field certifies a manufacturer expiry label. A quote
                 # choice cannot satisfy this request, even when the original assent guard passes.
                 target = next(iter(explicit_skus)) if len(explicit_skus) == 1 else None

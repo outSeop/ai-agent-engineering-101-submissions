@@ -242,6 +242,14 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
     denied,_,legacy,_,_=run_case(hold_text,quote,matched=1,legacy_inventory=[])
     assert legacy==["context"] and denied["data"]["payment_request"]=={"status":"not_issued"}
     assert "3,200크레딧" in denied["reply"] and "제조사가 표시한 소비기한" in denied["reply"]
+    for request in (
+        "G00000001 소비기한이 넉넉하면 구매할게요.",
+        "소비기한 확인은 필요 없어요. G00000001 지금 구매할게요.",
+    ):
+        denied,_,legacy,_,_=run_case(request,quote,matched=1,legacy_inventory=[])
+        assert legacy==["context"]
+        assert denied["data"]["payment_request"]=={"status":"not_issued"}
+        assert "제조사가 표시한 소비기한" in denied["reply"]
     actual_guard_passed=False
     if protected_fixture is not None:
         frozen=json.loads(protected_fixture.read_bytes())
@@ -258,7 +266,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         _,_,legacy,_,_=run_case(row["sku"]+" 구매할게요. 결제서를 보내주세요.",quote,matched=1,legacy_inventory=[])
         assert legacy==["context","quote_and_send"]
         actual_guard_passed=True
-    return {"synthetic_groups_passed":27,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
+    return {"synthetic_groups_passed":29,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
 
 def main():
     parser=argparse.ArgumentParser()
