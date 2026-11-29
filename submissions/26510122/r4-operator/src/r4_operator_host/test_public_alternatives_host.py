@@ -64,6 +64,8 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         def supplier(self):
             return getattr(self,"source_after",raw),document
         def open(self,text,focus,remaining):
+            if self.expected_lookup is not None:
+                assert (text, focus) == self.expected_lookup
             return {"status":"ready","snapshot":digest,"columns":["sku","grade","name","preferred_price"],
                     "rows":[[row["sku"],row["grade"],row["name"],row["preferred_price"]]] if self.matched else [],
                     "common":{},"lookup":{},"catalogue":{"matched_count":self.matched,"source_count":1,
@@ -95,7 +97,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
     question="초콜릿 재고와 가격을 알려주세요."
 
     def run_case(text,action=selection,matched=0,rendered=None,with_feature=True,continuity=None,menu=None,
-                 legacy_inventory=None, stock_update=None, source_changed=False, stock_problem=None, expired=False):
+                 legacy_inventory=None, stock_update=None, source_changed=False, stock_problem=None, expired=False, expected_lookup=None):
         requests=[]
         legacy=[]
         remembered=[]
@@ -115,6 +117,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
             assert args["action"]=="context"
             return {"outcome":"context","inventory":[dict(row,stock_status="available")] if legacy_inventory is None else legacy_inventory}
         scope=Scope(matched,worker)
+        scope.expected_lookup=expected_lookup
         scope.allow_hold_render=action["action"] in ("explain_checkout_hold","quote_and_send")
         scope.stock_update=stock_update or {}
         scope.stock_problem=stock_problem
@@ -250,6 +253,26 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         assert legacy==["context"]
         assert denied["data"]["payment_request"]=={"status":"not_issued"}
         assert "제조사가 표시한 소비기한" in denied["reply"]
+    defer = "소비기한과 가격을 확인해 주세요. 결제서를 보내 주세요. 확인 전에는 결제하지 않을게요."
+    lookup = ("재고 G00000001", ["G00000001"])
+    explicit_defer = "G00000001 " + defer
+    for text, memory in ((explicit_defer, None), (defer, durable)):
+        held, calls, legacy, saved, views = run_case(
+            text, hold, matched=1, continuity=memory, expected_lookup=lookup)
+        assert held["state"] == "input_required" and held["data"]["payment_request"] == {"status":"not_issued"}
+        assert "3,200크레딧" in held["reply"] and not calls and legacy == ["context"]
+        assert views[0]["customer"] == text
+        assert views[0]["verified_context"]["checkout_hold_lookup_target"] == {
+            "sku":"G00000001", "reference_only":True}
+        assert not saved if memory is not None else saved == [result["public_facts"]]
+    for text in (defer, "G00000001 말고 " + defer):
+        answer, _, legacy, saved, _ = run_case(text, hold, matched=1)
+        assert "SKU를 알려 주세요" in answer["reply"] and "3,200" not in answer["reply"]
+        assert answer["data"]["payment_request"] == {"status":"not_issued"}
+        assert not saved and legacy == ["context"]
+    unknown, _, legacy, _, _ = run_case(explicit_defer, respond, expected_lookup=lookup)
+    assert "현재 판매 조건을 확인하지 못했습니다" in unknown["reply"]
+    assert unknown["data"]["payment_request"] == {"status":"not_issued"} and legacy == ["context"]
     actual_guard_passed=False
     if protected_fixture is not None:
         frozen=json.loads(protected_fixture.read_bytes())
@@ -266,7 +289,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         _,_,legacy,_,_=run_case(row["sku"]+" 구매할게요. 결제서를 보내주세요.",quote,matched=1,legacy_inventory=[])
         assert legacy==["context","quote_and_send"]
         actual_guard_passed=True
-    return {"synthetic_groups_passed":29,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
+    return {"synthetic_groups_passed":34,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
 
 def main():
     parser=argparse.ArgumentParser()
