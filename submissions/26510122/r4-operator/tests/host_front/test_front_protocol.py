@@ -61,7 +61,7 @@ class QA(unittest.TestCase):
   with self.assertRaises(ValueError):c.load_pinned(self.root,meta)
   line='-P OUTPUT ACCEPT\n-A OUTPUT '+' '.join(g.BASE)+' 18809\n'
   with patch.object(g,'run',return_value=SimpleNamespace(returncode=0,stdout=line)):self.assertEqual(g.chain(),'18809')
-  with patch.object(g,'run',return_value=SimpleNamespace(returncode=0,stdout=line.replace('--uid-owner 1000','--uid-owner 0'))):
+  with patch.object(g,'run',return_value=SimpleNamespace(returncode=0,stdout=line.replace(f'--uid-owner {os.getuid()}',f'--uid-owner {1 if os.getuid()==0 else 0}'))):
    with self.assertRaises(ValueError):g.chain()
   fake_edges=tuple(replace(edge,pid_hint=pid) for edge,pid in zip(CONFIG.edges,[6,7,8,11]));fake=replace(CONFIG,main=c.Role(CONFIG.main.service,1),worker=c.Role(CONFIG.worker.service,2),cf_pid_hint=9,edges=fake_edges)
   g.configure(fake,'a'*64)
