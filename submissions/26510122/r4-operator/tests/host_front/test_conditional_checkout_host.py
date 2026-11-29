@@ -9,7 +9,7 @@ from conditional_checkout_host import ConditionalCheckout, matches_conditional_r
 
 
 class ConditionalCheckoutTests(unittest.TestCase):
-    def exercise(self, decision, *, expect_execute):
+    def exercise(self, decision, *, expect_execute, timeout=20):
         inquiry = "원두 200g이고 7560원이면 결제서 부탁합니다."
         private = {"right": "fixture-private-right", "commit": "fixture-commit"}
         item = {"sku": "G00000001", "grade": "B", "price_credits": 7560}
@@ -32,11 +32,14 @@ class ConditionalCheckoutTests(unittest.TestCase):
 
         loop = ConditionalCheckout(native, clock=lambda: 2)
         def run():
-            return loop.answer(inquiry, Model(), public_text=inquiry, timeout=5, model_timeout=4, broker=private)
+            return loop.answer(inquiry, Model(), public_text=inquiry, timeout=timeout, model_timeout=4, broker=private)
         if expect_execute:
             self.assertEqual(run()["reply"], "도구 응답")
             self.assertEqual(calls[-1], {"op": "execute", "snapshot": "f" * 64, "text": inquiry,
                                          "decision": decision, "broker": private})
+        elif timeout < 15:
+            self.assertEqual(run()["data"]["payment_request"], {"status": "not_issued"})
+            self.assertEqual([call["op"] for call in calls], ["prepare"])
         else:
             with self.assertRaises(ValueError):
                 run()
@@ -57,6 +60,14 @@ class ConditionalCheckoutTests(unittest.TestCase):
                            (None, "원문에 없는 동의")):
             self.exercise({"action": "hold", "item": item, "assent_span": span, "conditions": []},
                           expect_execute=False)
+
+    def test_valid_quote_that_lacks_issuer_budget_stops_before_execute(self):
+        self.exercise({"action": "conditional_quote",
+                       "item": {"sku": "G00000001", "grade": "B", "price_credits": 7560},
+                       "assent_span": "결제서 부탁합니다",
+                       "conditions": [{"source_span": "7560원이면", "kind": "price_credits",
+                                       "operator": "eq", "value": 7560}]},
+                      expect_execute=False, timeout=14)
 
     def test_routing_marker_does_not_require_assent(self):
         self.assertTrue(matches_conditional_request("소비기한을 확인할 때까지 결제서 발급하지 마세요."))

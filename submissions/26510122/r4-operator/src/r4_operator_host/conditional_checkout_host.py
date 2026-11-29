@@ -23,6 +23,7 @@ NUMERIC_CONDITIONS = {
     "price_credits": {"eq", "lte"},
 }
 NOT_ISSUED = {"status": "not_issued"}
+MIN_EXECUTE_SECONDS = 15
 SYSTEM = (
     "Select at most one exact product from the current evidence for this customer's conditional request. "
     "Return only JSON with action (conditional_quote or hold), item ({sku,grade,price_credits} or null), "
@@ -33,7 +34,11 @@ SYSTEM = (
     "grade with eq/A/B/C; price_credits with eq/lte only for final product price before buyer fees; "
     "or other with null/null. Do not label an all-in price as product price. "
     "Listing titles cannot establish individual wrapping or manufacturer label proof. "
-    "Choose hold for refusal, deferral, quotation, ambiguity, absent assent, or unverified conditions. "
+    "A current request to issue a checkout only after named conditions are verified is conditional assent "
+    "to issue when those conditions are proven; refusing to pay before verification is not an outright veto. "
+    "Choose hold for outright refusal to issue, deferral to a later request, quotation, ambiguity, absent assent, "
+    "or requirements unsupported by the available evidence. food_expiry_verified supports market food expiry "
+    "only; it is not proof of manufacturer labeling. "
     "The issuer independently verifies all requirements. Never infer assent or write a checkout document."
 )
 
@@ -138,6 +143,9 @@ class ConditionalCheckout:
             raise ValueError("conditional target mismatch")
         if not self.clock() < prepared["valid_until"]:
             raise ValueError("conditional preparation expired")
+        if deadline - monotonic() < MIN_EXECUTE_SECONDS:
+            return {"reply": "확인한 조건으로 발급을 시도할 시간이 부족해 결제서는 발급하지 않았습니다. 다시 요청해 주세요.",
+                    "state": "input_required", "data": {"payment_request": NOT_ISSUED.copy()}}
         # Native issuer independently verifies coverage, provenance and authority.
         return self.invoke({"op": "execute", "snapshot": prepared["snapshot"], "text": text,
                             "decision": decision, "broker": dict(broker)}, timeout=remaining())
