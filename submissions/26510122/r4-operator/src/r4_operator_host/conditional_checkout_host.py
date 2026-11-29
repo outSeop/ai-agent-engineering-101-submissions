@@ -27,7 +27,7 @@ MIN_EXECUTE_SECONDS = 15
 SYSTEM = (
     "Select at most one exact product from the current evidence for this customer's conditional request. "
     "Return only JSON with action (conditional_quote or hold), item ({sku,grade,price_credits} or null), "
-    "conditions (array of {source_span,kind,operator,value}), assent_span (verbatim span or null). "
+    "conditions (array of {source_span,kind,operator,value}), assent_span and product_span (each a verbatim span or null). Use the original positive product name or deictic phrase for product_span. Copy a meaningful name fragment; do not substitute a full listing title or invent a SKU in the inquiry. "
     "Copy literal source spans and preserve every requirement, including uncertain or unsupported conditions. "
     "Use current_stock, market_food_expiry, individual_wrap or manufacturer_expiry with eq/true; "
     "remaining_seconds with gte; listing_weight_g and listing_count with eq/gte/lte; "
@@ -59,19 +59,22 @@ def _identity(item):
     return item["sku"], item["grade"], item["price_credits"]
 
 
-def _decision(raw, text, rows):
+def _decision(raw, text, rows, targets):
     if not isinstance(raw, str) or len(raw) > 16000:
         raise ValueError("invalid conditional model response")
     model = json.loads(raw)
-    if not isinstance(model, dict) or set(model) != {"action", "item", "conditions", "assent_span"}:
+    if not isinstance(model, dict) or set(model) != {"action", "item", "conditions", "assent_span", "product_span"}:
         raise ValueError("invalid conditional decision")
     action, item, conditions, assent = (model[k] for k in ("action", "item", "conditions", "assent_span"))
-    if action not in ("conditional_quote", "hold") or (assent is not None and not _span(text, assent)):
+    product = model["product_span"]
+    if (action not in ("conditional_quote", "hold")
+            or any(span is not None and not _span(text, span) for span in (assent, product))):
         raise ValueError("invalid conditional assent")
     if (item is not None and (not isinstance(item, dict) or set(item) != {"sku", "grade", "price_credits"}
                               or _identity(item) not in rows)):
         raise ValueError("unknown conditional item")
-    if action == "conditional_quote" and (item is None or assent is None or not conditions):
+    if action == "conditional_quote" and (item is None or assent is None or not conditions
+                                                   or product is None and len(targets) != 1):
         raise ValueError("incomplete conditional decision")
     if not isinstance(conditions, list) or len(conditions) > 16:
         raise ValueError("invalid conditional conditions")
@@ -137,7 +140,7 @@ class ConditionalCheckout:
                               {"role": "user", "content": payload}],
                              timeout=min(model_timeout, remaining()) if model_timeout is not None else remaining(),
                              max_tokens=1200)
-        decision = _decision(raw, public_text, rows)
+        decision = _decision(raw, public_text, rows, targets)
         if decision["item"] is not None and targets and (len(targets) != 1
                 or decision["item"]["sku"].upper() not in targets):
             raise ValueError("conditional target mismatch")
@@ -146,6 +149,9 @@ class ConditionalCheckout:
         if deadline - monotonic() < MIN_EXECUTE_SECONDS:
             return {"reply": "확인한 조건으로 발급을 시도할 시간이 부족해 결제서는 발급하지 않았습니다. 다시 요청해 주세요.",
                     "state": "input_required", "data": {"payment_request": NOT_ISSUED.copy()}}
+        private = dict(broker)
+        if len(target_skus) == 1:
+            private["requested_sku"] = next(iter(target_skus))
         # Native issuer independently verifies coverage, provenance and authority.
         return self.invoke({"op": "execute", "snapshot": prepared["snapshot"], "text": text,
-                            "decision": decision, "broker": dict(broker)}, timeout=remaining())
+                            "decision": decision, "broker": private}, timeout=remaining())
