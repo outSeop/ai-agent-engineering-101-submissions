@@ -230,7 +230,7 @@ def _save_checkpoint(path, value):
         Path(temporary).unlink(missing_ok=True)
 
 
-def collect_once(operator, state_dir, *, reader, model, recorder, clock=time):
+def collect_once(operator, state_dir, *, reader, model, recorder, publish_summary=None, clock=time):
     """One independent SDK model batch and native calls; credentials remain in the adapters."""
     directory = Path(state_dir).absolute()
     with _lock(directory) as acquired:
@@ -285,6 +285,11 @@ def collect_once(operator, state_dir, *, reader, model, recorder, clock=time):
         except Exception as error:
             # No exception messages or wrapped provider/native payload are copied to receipts.
             summary.update(status="pending_error", error_type=type(error).__name__)
+        if publish_summary is not None:
+            try:
+                summary["summary_status"] = publish_summary()
+            except Exception as error:
+                summary.update(summary_status="unavailable", summary_error_type=type(error).__name__)
         summary.update(finished_at=clock(), record_statuses=dict(counts))
         receipt = directory / f"cycle-{time_ns()}.json"
         fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -317,12 +322,14 @@ def main():
     for item in ("reader", "factory"):
         cli.add_argument(f"--{item}-file", required=True, type=Path)
         cli.add_argument(f"--{item}-sha256", required=True)
+    cli.add_argument("--native-manifest-sha256", required=True)
     args = cli.parse_args()
     operator = args.operator.resolve(strict=True)
     reader = _pinned_module(args.reader_file, args.reader_sha256, "customer_demand_read_data").read_data
     factory = _pinned_module(args.factory_file, args.factory_sha256, "customer_demand_adapters")
-    model, recorder = factory.build(operator)
-    print(json.dumps(collect_once(operator, args.state_dir, reader=reader, model=model, recorder=recorder)))
+    model, recorder = factory.build(operator, manifest_sha256=args.native_manifest_sha256)
+    print(json.dumps(collect_once(operator, args.state_dir, reader=reader, model=model, recorder=recorder,
+                                  publish_summary=getattr(recorder, "publish_summary", None))))
 
 
 if __name__ == "__main__":
