@@ -257,6 +257,16 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
     denied, _, legacy, _, _ = run_case(explicit_label, quote, matched=1, legacy_inventory=[])
     assert legacy == ["context"] and denied["data"]["payment_request"] == {"status":"not_issued"}
     assert "제조사가 표시한 소비기한" in denied["reply"] and "요청하신 소비기한 기준" not in denied["reply"]
+    for expiry_request, expects_label in (
+        ("Please verify the use-by date from the manufacturer.", True),
+        ("Please verify the use-by date on the packaging label.", True),
+        ("Please verify the use-by date.", False),
+    ):
+        english = "G00000001 " + expiry_request + " 결제서를 보내주세요."
+        denied, _, legacy, _, _ = run_case(english, quote, matched=1, legacy_inventory=[])
+        assert legacy == ["context"] and denied["data"]["payment_request"] == {"status":"not_issued"}
+        assert ("제조사가 표시한 소비기한" in denied["reply"]) is expects_label
+        assert ("요청하신 소비기한 기준" in denied["reply"]) is not expects_label
     defer = "소비기한과 가격을 확인해 주세요. 결제서를 보내 주세요. 확인 전에는 결제하지 않을게요."
     lookup = ("재고 G00000001", ["G00000001"])
     explicit_defer = "G00000001 " + defer
@@ -293,7 +303,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         _,_,legacy,_,_=run_case(row["sku"]+" 구매할게요. 결제서를 보내주세요.",quote,matched=1,legacy_inventory=[])
         assert legacy==["context","quote_and_send"]
         actual_guard_passed=True
-    return {"synthetic_groups_passed":35,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
+    return {"synthetic_groups_passed":38,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
 
 def main():
     parser=argparse.ArgumentParser()

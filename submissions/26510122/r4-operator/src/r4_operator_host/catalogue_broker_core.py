@@ -56,7 +56,7 @@ CHECKOUT_EXPIRY = re.compile(
     r"\bmanufacturer.{0,20}(?:expiry|expiration)\b", re.I,
 )
 MANUFACTURER_LABEL = re.compile(
-    r"제조사|제조업체|실물\s*라벨|포장\s*(?:표기|표시|라벨)|manufacturer|(?:physical|packaging)\s+label", re.I,
+    r"제조사|제조업체|실물\s*라벨|포장\s*(?:표기|표시|라벨)|\bmanufacturer\b|\b(?:physical|packaging)\s+label\b", re.I,
 )
 CHECKOUT_HOLD_INSTRUCTION = (
     'Use explain_checkout_hold instead of respond if checkout must be held and verified item facts should be shown. '
