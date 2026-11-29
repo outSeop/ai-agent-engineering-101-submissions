@@ -45,6 +45,28 @@ SYSTEM = (
     "나머지 답변은 respond를 사용한다. " + json.dumps(TOOLS, ensure_ascii=False)
 )
 PUBLIC_RENDER_ACTION = "render_public_products"
+CHECKOUT_HOLD_ACTION = "explain_checkout_hold"
+CHECKOUT_HOLD_REASONS = {
+    "expiry_basis_unverified": "시장의 남은 유효시간을 제조사의 소비기한으로 확인하지 못했습니다.",
+    "manufacturer_expiry_unverified": "위 기한은 시장에 기록된 재고 단위 기한입니다. 제조사가 표시한 소비기한의 증빙은 확인되지 않았습니다.",
+    "conditions_unverified": "요청하신 조건이 충족되는지 확인하지 못했습니다.",
+}
+MANUFACTURER_EXPIRY = re.compile(
+    r"소비\s*기한|제조사.{0,12}(?:유통|만료|표시\s*기한)|\buse[- ]?by\b|"
+    r"\bmanufacturer.{0,20}(?:expiry|expiration)\b", re.I,
+)
+EXPIRY_VERIFICATION = re.compile(
+    r"확인|검증|증빙|기준|표시|인지|인가|맞(?:으면|는지)|이상|이하|최소|최대|"
+    r"\b(?:verify|confirm|evidence|label|minim(?:um|al))\b", re.I,
+)
+CHECKOUT_HOLD_INSTRUCTION = (
+    'Use explain_checkout_hold instead of respond if checkout must be held and verified item facts should be shown. '
+    'Args: {"items":[{"sku":"<requested SKU>","grade":"<verified grade>"}],'
+    '"reason":"manufacturer_expiry_unverified"}. Other allowed reasons are expiry_basis_unverified and conditions_unverified. '
+    'The tool supplies all prices and stock facts and confirms no checkout was issued. Never supply a price in respond. '
+    'Market remaining validity alone does not verify a manufacturer expiration label.'
+)
+
 ALTERNATIVES_ACTION = "render_public_alternatives"
 ALTERNATIVES_INSTRUCTION = (
     "Select 1 to 3 relevant fallback products only from verified_context.public_alternatives.items. "
@@ -312,6 +334,46 @@ def exact_public_selection(text, page):
     return selected if page_facts([page],[selected]) else None
 
 
+def current_checkout_fact(catalogue, pages, fact):
+    """Confirm one prepared price against its still-current, paired availability observation."""
+    if catalogue is None or not pages:
+        return False
+    try:
+        raw, observed, valid = catalogue._source
+        if not observed <= catalogue.clock() < valid:
+            return False
+        if pages[0].get("snapshot") != sha256(raw).hexdigest():
+            return False
+        selection = {key: fact[key] for key in ("sku", "grade")}
+        if page_facts(pages, [selection]) != [fact]:
+            return False
+        newest, document = catalogue.supplier()
+        if newest != raw or (document["observed_at"], document["valid_until"]) != (observed, valid):
+            return False
+        rows = catalogue.stock_state_supplier(newest, document)
+        relevant = [row for row in rows if row["sku"].upper() == fact["sku"].upper()]
+        now = catalogue.clock()
+        return (
+            observed <= now < valid and len(relevant) == 1
+            and relevant[0]["stock_status"] == "available" and relevant[0]["grade"] == fact["grade"]
+            and relevant[0]["preferred_price"] == fact["preferred_price"]
+            and (relevant[0]["expires_at"] is None or now < relevant[0]["expires_at"])
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        return False
+
+
+def remembered_checkout_fact(catalogue, pages, inventory, fact):
+    # Preserve existing legacy evidence when the legacy page contains the target.
+    legacy = [row for row in inventory if row.get("sku") == fact["sku"]]
+    if not legacy:
+        return current_checkout_fact(catalogue, pages, fact)
+    available = [row for row in legacy if row.get("stock_status") == "available"]
+    return (any(row.get("grade") == fact["grade"] and row.get("preferred_price") == fact["preferred_price"]
+                for row in available)
+            and all(row.get("grade") == fact["grade"] for row in available))
+
+
 class Broker:
     def __init__(self, execute, model, trace=None, *, max_steps=5, seconds=100,
                  model_seconds=None, public_response_adapter=None, phase_report=None, catalogue=None):
@@ -548,6 +610,12 @@ class Broker:
                         system=common+" 정확 정보가 부족한 공개 문의에만 유사어 후보 조회를 고를 수 있다. "+json.dumps(active_tools,ensure_ascii=False)
                     if preparation.get("requested_sku_missing") is True:
                         unverified_exact_sku=scoped.get("requested_sku")
+                if (protected_request and prepared and len(explicit_skus) == 1
+                        and prepared_request_marker(catalogue, text)
+                        and any(sku.upper() == scoped["requested_sku"].upper()
+                                for sku in catalogue.protocol.page_skus(page))):
+                    active_tools[CHECKOUT_HOLD_ACTION] = CHECKOUT_HOLD_INSTRUCTION
+                    system += " " + CHECKOUT_HOLD_INSTRUCTION
                 event("catalogue_observation", {"action":"context","snapshot":page["snapshot"],
                       "source_count":page["catalogue"]["source_count"],"visible_skus":sorted(catalogue.protocol.page_skus(page))})
             except CatalogueError as exc:
@@ -608,6 +676,14 @@ class Broker:
                 skus=catalogue.protocol.page_skus(page) if page is not None else set()
                 protected_skus={value for value in [*focus,scoped.get("requested_sku")] if public_sku(value)}
                 view=context_for_model(context,redact(safe_page),skus,protected_skus)
+                if protected_request and isinstance(page, dict):
+                    view["expiry_source"] = {
+                        "source": "market_inventory.unit.expires_at",
+                        "label": "시장에 기록된 재고 단위 기한",
+                        "remaining_seconds_basis": "market expiration timestamp minus the current clock",
+                        "market_food_shelf_life_applies_only_if_food_kind_verified": True,
+                        "manufacturer_label_verified": False,
+                    }
                 if public_hints:
                     view["remembered_public_products_unverified"]=list(public_hints)
                 if prepared:
@@ -696,6 +772,27 @@ class Broker:
                 safe_args={"items":args["items"]}
             safe_args = redact(safe_args)
             event("model", {"raw": raw}, {"action": action, "args": safe_args, "decision_summary": reason})
+            if action == "quote_and_send" and MANUFACTURER_EXPIRY.search(text) and EXPIRY_VERIFICATION.search(text):
+                # No original market field certifies a manufacturer expiry label. A quote
+                # choice cannot satisfy this request, even when the original assent guard passes.
+                target = next(iter(explicit_skus)) if len(explicit_skus) == 1 else None
+                stock = getattr(catalogue, "stock_state", None)
+                candidates = [row for row in stock or () if target and row.get("sku", "").upper() == target.upper()
+                              and row.get("stock_status") == "available"]
+                if (CHECKOUT_HOLD_ACTION in active_tools and isinstance(args, dict)
+                        and public_sku(args.get("sku")) and target and args["sku"].upper() == target.upper()
+                        and len(candidates) == 1):
+                    product = candidates[0]
+                    action = CHECKOUT_HOLD_ACTION
+                    args = {"items": [{"sku": product["sku"], "grade": product["grade"]}],
+                            "reason": "manufacturer_expiry_unverified"}
+                else:
+                    answer = core.respond("제조사가 표시한 소비기한의 증빙을 확인하지 못했습니다. 결제서는 발급하지 않았습니다.")
+                    answer["state"] = "input_required"
+                    answer["data"] = {"payment_request": {"status": "not_issued"}}
+                    result_kind = "checkout_hold_unverified"
+                    event("tool", {"action": CHECKOUT_HOLD_ACTION, "validation": "manufacturer_expiry_unverified"})
+                    return deliver(answer)
             if (not isinstance(action, str) or action not in active_tools or not isinstance(args, dict)
                     or any(key in args for key in ("request_ref", "customer", "destination", "to", "task_id", "context_id"))):
                 result = {"outcome": "invalid_scope_or_action"}
@@ -739,6 +836,38 @@ class Broker:
                 result_kind="semantic_candidate"
                 fail_code="none"
                 event("tool",{"action":action,"validation":"verified_semantic_candidates","query_count":sum(len(group["queries"]) for group in args["groups"]) if "groups" in args else len(args["queries"]),"group_count":len(args["groups"]) if "groups" in args else 1})
+                return deliver(answer)
+            elif action == CHECKOUT_HOLD_ACTION:
+                line = "결제서는 발급하지 않았습니다. 현재 판매 조건을 다시 확인해 주세요."
+                target = next(iter(explicit_skus)) if len(explicit_skus) == 1 else None
+                selection = {"items": args.get("items")}
+                reason = args.get("reason")
+                proof = []
+                if (set(args) == {"items", "reason"} and isinstance(reason, str)
+                        and reason in CHECKOUT_HOLD_REASONS and public_product_selection(selection)
+                        and len(selection["items"]) == 1 and target
+                        and selection["items"][0]["sku"].upper() == target.upper()
+                        and not (NO_C.search(text) and selection["items"][0]["grade"] == "C")):
+                    proof = page_facts(verified_pages, selection["items"])
+                if proof:
+                    try:
+                        if not current_checkout_fact(catalogue, verified_pages, proof[0]):
+                            raise CatalogueError("selection_unavailable")
+                        rendered = measure("render_seconds", lambda: catalogue.render(selection, expires-monotonic()))
+                        answer = safe_public_result(rendered, expires)
+                        line = answer["reply"] + chr(10) + CHECKOUT_HOLD_REASONS[reason] + " 결제서는 발급하지 않았습니다."
+                        result_kind = "verified_checkout_hold"
+                        fail_code = "none"
+                    except CatalogueError as exc:
+                        fail_code = exc.code
+                        codes["render"] = fail_code
+                if remember is not None:
+                    remember(proof if result_kind == "verified_checkout_hold" else [])
+                event("tool", {"action": action, "validation": "verified_checkout_hold"
+                               if result_kind == "verified_checkout_hold" else "checkout_hold_unverified"})
+                answer = core.respond(line)
+                answer["state"] = "input_required"
+                answer["data"] = {"payment_request": {"status": "not_issued"}}
                 return deliver(answer)
             elif catalogue is not None and action == PUBLIC_SEARCH_ACTION:
                 try:
@@ -875,6 +1004,12 @@ class Broker:
                 line = args.get("text")
                 if (set(args) != {"text"} or not isinstance(line, str) or not 1 <= len(line) <= 450
                         or mask(line) != line or DANGEROUS_REPLY.search(line)):
+                    if CHECKOUT_HOLD_ACTION in active_tools:
+                        answer = core.respond("결제서는 발급하지 않았습니다. 확인이 필요한 판매 조건이 있습니다.")
+                        answer["state"] = "input_required"
+                        answer["data"] = {"payment_request": {"status": "not_issued"}}
+                        event("tool", {"action": action, "validation": "checkout_hold_unverified"})
+                        return deliver(answer)
                     result = {"outcome": "invalid_public_reply"}
                 else:
                     result_kind="legacy_public"
@@ -894,13 +1029,8 @@ class Broker:
             elif action == "quote_and_send" and not supported_checkout_conditions(text, prices):
                 result = {"outcome": "unsupported_checkout_conditions"}
             elif action == "quote_and_send" and prior_memory and (
-                    type(args["proposed_price"]) is not int or args["proposed_price"]>prior_memory["preferred_price"]
-                    or any(row.get("sku")==prior_memory["sku"] and row.get("stock_status")=="available"
-                           and row.get("grade")!=prior_memory["grade"] for row in prefetched.get("inventory",[]))
-                    or not any(row.get("sku")==prior_memory["sku"] and row.get("grade")==prior_memory["grade"]
-                               and row.get("stock_status")=="available"
-                               and row.get("preferred_price")==prior_memory["preferred_price"]
-                               for row in prefetched.get("inventory",[]))):
+                    type(args["proposed_price"]) is not int or args["proposed_price"] > prior_memory["preferred_price"]
+                    or not remembered_checkout_fact(catalogue, verified_pages, prefetched.get("inventory", []), prior_memory)):
                 result = {"outcome": "remembered_product_recheck_required"}
             elif action == "quote_and_send" and ambiguous_price:
                 result = {"outcome": "ambiguous_customer_price"}

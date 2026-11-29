@@ -3,6 +3,7 @@ import argparse
 from copy import deepcopy
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -12,7 +13,7 @@ import time
 CURRENT=Path(__file__).resolve().parent
 OP=CURRENT.parents[1]
 
-def run(runtime):
+def run(runtime, protected_fixture=None):
     with tempfile.TemporaryDirectory(prefix="r4-alternatives-host-") as directory:
         overlay=Path(directory)
         for source,target in (
@@ -31,11 +32,11 @@ def run(runtime):
             from public_product_continuity import PublicContinuity
             from durable_public_continuity import DurablePublicContinuity
             from task_state import TaskStateDB
-            return exercise(overlay,Broker,CatalogueProtocol,ScopedAlternatives,CatalogueError,mask,PublicContinuity,DurablePublicContinuity,TaskStateDB)
+            return exercise(overlay,Broker,CatalogueProtocol,ScopedAlternatives,CatalogueError,mask,PublicContinuity,DurablePublicContinuity,TaskStateDB,protected_fixture)
         finally:
             del sys.path[:3]
 
-def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity,DurablePublicContinuity,TaskStateDB):
+def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity,DurablePublicContinuity,TaskStateDB,protected_fixture):
     raw=b'{"example":"exact immutable bytes"}'
     document={"observed_at":int(time.time())-1,"valid_until":int(time.time())+120}
     digest=sha256(raw).hexdigest()
@@ -61,16 +62,23 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
             self.matched=matched
             self.alternatives=ScopedAlternatives(self,worker,sidecar)
         def supplier(self):
-            return raw,document
+            return getattr(self,"source_after",raw),document
         def open(self,text,focus,remaining):
             return {"status":"ready","snapshot":digest,"columns":["sku","grade","name","preferred_price"],
-                    "rows":[[row["sku"],row["grade"],row["name"],3200]] if self.matched else [],
+                    "rows":[[row["sku"],row["grade"],row["name"],row["preferred_price"]]] if self.matched else [],
                     "common":{},"lookup":{},"catalogue":{"matched_count":self.matched,"source_count":1,
                     "hints":{"preparation":{"fits":[],"requested_sku_missing":False,"constraints_unverified":False}}}}
+        def stock_state_supplier(self, supplied, current_document):
+            assert supplied == raw and current_document == document
+            if self.stock_problem == "mismatched":
+                raise Error("snapshot_changed")
+            return [dict(row, stock_status="available") | self.stock_update]
         def fallback(self,*args):
             raise Error("fallback_not_applicable")
-        def render(self,*args):
-            raise AssertionError("alternatives must not use ordinary exact render")
+        def render(self, args, remaining):
+            assert self.allow_hold_render and args["items"] == [{"sku": row["sku"], "grade": row["grade"]}]
+            assert remaining > 0
+            return {"reply": f"채소 반찬 {row['sku']} {row['grade']}등급 {row['preferred_price']:,}크레딧."}
         def semantic(self,*args):
             raise AssertionError("alt tool ambiguity in test")
 
@@ -86,7 +94,8 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
     respond={"action":"respond","args":{"text":"현재 요청 상품을 확인하지 못했습니다."}}
     question="초콜릿 재고와 가격을 알려주세요."
 
-    def run_case(text,action=selection,matched=0,rendered=None,with_feature=True,continuity=None,menu=None):
+    def run_case(text,action=selection,matched=0,rendered=None,with_feature=True,continuity=None,menu=None,
+                 legacy_inventory=None, stock_update=None, source_changed=False, stock_problem=None, expired=False):
         requests=[]
         legacy=[]
         remembered=[]
@@ -104,8 +113,16 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
                 assert args["sku"]==row["sku"] and args["requested_sku"]==row["sku"]
                 return {"outcome":"synthetic_quote","reply":"독립 결제경로 테스트입니다."}
             assert args["action"]=="context"
-            return {"outcome":"context","inventory":[dict(row,stock_status="available")] }
+            return {"outcome":"context","inventory":[dict(row,stock_status="available")] if legacy_inventory is None else legacy_inventory}
         scope=Scope(matched,worker)
+        scope.allow_hold_render=action["action"] in ("explain_checkout_hold","quote_and_send")
+        scope.stock_update=stock_update or {}
+        scope.stock_problem=stock_problem
+        scope.stock_state=[dict(row,stock_status="available") | scope.stock_update]
+        if source_changed:
+            scope.source_after=b"changed snapshot"
+        if expired:
+            scope.clock=lambda:document["valid_until"]
         if not with_feature:
             scope.alternatives=None
         model=FakeModel(action)
@@ -190,13 +207,65 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         _,_,legacy,_,_=run_case("G00000001 구매할게요. 결제서를 보내주세요.",quote,continuity=memory)
         assert legacy==["context","quote_and_send"]
     assert DurablePublicContinuity(TaskStateDB(database.path),PublicContinuity).current(task,context)==()
-    return {"synthetic_groups_passed":15,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
+    hold={"action":"explain_checkout_hold","args":{
+        "items":[{"sku":row["sku"],"grade":row["grade"]}],"reason":"manufacturer_expiry_unverified"}}
+    hold_text="G00000001 소비기한을 확인해 주세요. 맞으면 결제서를 보내주세요."
+    held,calls,legacy,saved,views=run_case(hold_text,hold,matched=1,legacy_inventory=[],continuity=durable)
+    assert held["state"]=="input_required" and held["data"]["payment_request"]=={"status":"not_issued"}
+    assert "3,200크레딧" in held["reply"] and "제조사가 표시한 소비기한" in held["reply"]
+    assert calls==[] and legacy==["context"] and saved==[result["public_facts"]]
+    assert views[0]["verified_context"]["expiry_source"]["manufacturer_label_verified"] is False
+    assert "explain_checkout_hold" in views[1]["host_prepared_decision"]["allowed_actions"]
+    with_price={"action":"respond","args":{"text":"확인된 3,200크레딧이지만 결제서는 미발급입니다."}}
+    invalid,_,legacy,_,_=run_case(hold_text,with_price,matched=1,legacy_inventory=[])
+    assert invalid["data"]["payment_request"]=={"status":"not_issued"} and "3,200" not in invalid["reply"]
+    assert legacy==["context"]
+    _,_,legacy,_,_=run_case("그거 살게요.",quote,matched=1,legacy_inventory=[],continuity=durable)
+    assert legacy==["context","quote_and_send"]
+    for mismatch in (
+        {"stock_update":{"grade":"B"}},
+        {"stock_update":{"preferred_price":3201}},
+        {"stock_update":{"stock_status":"reserved_pending"}},
+        {"stock_problem":"mismatched"},
+        {"source_changed":True},
+        {"expired":True},
+        {"matched":0},
+    ):
+        _,_,legacy,_,_=run_case("그거 살게요.",quote,matched=mismatch.get("matched",1),legacy_inventory=[],
+                                continuity=durable,**{key:value for key,value in mismatch.items() if key!="matched"})
+        assert legacy==["context"],mismatch
+    wrong_sku=deepcopy(hold)
+    wrong_sku["args"]["items"][0]["sku"]="G00000002"
+    rejected,_,legacy,_,_=run_case(hold_text,wrong_sku,matched=1,legacy_inventory=[])
+    assert "3,200" not in rejected["reply"] and rejected["data"]["payment_request"]=={"status":"not_issued"}
+    assert legacy==["context"]
+    denied,_,legacy,_,_=run_case(hold_text,quote,matched=1,legacy_inventory=[])
+    assert legacy==["context"] and denied["data"]["payment_request"]=={"status":"not_issued"}
+    assert "3,200크레딧" in denied["reply"] and "제조사가 표시한 소비기한" in denied["reply"]
+    actual_guard_passed=False
+    if protected_fixture is not None:
+        frozen=json.loads(protected_fixture.read_bytes())
+        second=frozen["turns"][1]
+        inquiry=second["text"]
+        assert sha256(inquiry.encode()).hexdigest()==second["text_sha256"]
+        matched_skus=set(re.findall(r"(?<![A-Za-z0-9])[FG][A-Fa-f0-9]{8}(?![A-Za-z0-9])",inquiry))
+        assert len(matched_skus)==1
+        row["sku"]=next(iter(matched_skus))
+        quote["args"]["sku"]=row["sku"]
+        denied,_,legacy,_,_=run_case(inquiry,quote,matched=1,legacy_inventory=[])
+        assert legacy==["context"] and denied["data"]["payment_request"]=={"status":"not_issued"}
+        assert "제조사가 표시한 소비기한" in denied["reply"]
+        _,_,legacy,_,_=run_case(row["sku"]+" 구매할게요. 결제서를 보내주세요.",quote,matched=1,legacy_inventory=[])
+        assert legacy==["context","quote_and_send"]
+        actual_guard_passed=True
+    return {"synthetic_groups_passed":27,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
 
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--runtime",type=Path,required=True)
+    parser.add_argument("--protected-fixture",type=Path)
     args=parser.parse_args()
-    print(json.dumps(run(args.runtime.resolve(strict=True)),sort_keys=True))
+    print(json.dumps(run(args.runtime.resolve(strict=True),args.protected_fixture),sort_keys=True))
 
 if __name__=="__main__":
     main()
