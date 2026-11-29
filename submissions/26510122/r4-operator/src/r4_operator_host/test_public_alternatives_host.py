@@ -215,7 +215,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
     hold_text="G00000001 소비기한을 확인해 주세요. 맞으면 결제서를 보내주세요."
     held,calls,legacy,saved,views=run_case(hold_text,hold,matched=1,legacy_inventory=[],continuity=durable)
     assert held["state"]=="input_required" and held["data"]["payment_request"]=={"status":"not_issued"}
-    assert "3,200크레딧" in held["reply"] and "제조사가 표시한 소비기한" in held["reply"]
+    assert "3,200크레딧" in held["reply"] and "요청하신 소비기한 기준" in held["reply"]
     assert calls==[] and legacy==["context"] and saved==[result["public_facts"]]
     assert views[0]["verified_context"]["expiry_source"]["manufacturer_label_verified"] is False
     assert "explain_checkout_hold" in views[1]["host_prepared_decision"]["allowed_actions"]
@@ -244,7 +244,7 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
     assert legacy==["context"]
     denied,_,legacy,_,_=run_case(hold_text,quote,matched=1,legacy_inventory=[])
     assert legacy==["context"] and denied["data"]["payment_request"]=={"status":"not_issued"}
-    assert "3,200크레딧" in denied["reply"] and "제조사가 표시한 소비기한" in denied["reply"]
+    assert "3,200크레딧" in denied["reply"] and "요청하신 소비기한 기준" in denied["reply"]
     for request in (
         "G00000001 소비기한이 넉넉하면 구매할게요.",
         "소비기한 확인은 필요 없어요. G00000001 지금 구매할게요.",
@@ -252,7 +252,11 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         denied,_,legacy,_,_=run_case(request,quote,matched=1,legacy_inventory=[])
         assert legacy==["context"]
         assert denied["data"]["payment_request"]=={"status":"not_issued"}
-        assert "제조사가 표시한 소비기한" in denied["reply"]
+        assert "요청하신 소비기한 기준" in denied["reply"]
+    explicit_label = "G00000001 제조사가 표시한 소비기한을 확인해 주세요. 맞으면 결제서를 보내주세요."
+    denied, _, legacy, _, _ = run_case(explicit_label, quote, matched=1, legacy_inventory=[])
+    assert legacy == ["context"] and denied["data"]["payment_request"] == {"status":"not_issued"}
+    assert "제조사가 표시한 소비기한" in denied["reply"] and "요청하신 소비기한 기준" not in denied["reply"]
     defer = "소비기한과 가격을 확인해 주세요. 결제서를 보내 주세요. 확인 전에는 결제하지 않을게요."
     lookup = ("재고 G00000001", ["G00000001"])
     explicit_defer = "G00000001 " + defer
@@ -285,11 +289,11 @@ def exercise(root,Broker,Protocol,ScopedAlternatives,Error,mask,PublicContinuity
         quote["args"]["sku"]=row["sku"]
         denied,_,legacy,_,_=run_case(inquiry,quote,matched=1,legacy_inventory=[])
         assert legacy==["context"] and denied["data"]["payment_request"]=={"status":"not_issued"}
-        assert "제조사가 표시한 소비기한" in denied["reply"]
+        assert "요청하신 소비기한 기준" in denied["reply"]
         _,_,legacy,_,_=run_case(row["sku"]+" 구매할게요. 결제서를 보내주세요.",quote,matched=1,legacy_inventory=[])
         assert legacy==["context","quote_and_send"]
         actual_guard_passed=True
-    return {"synthetic_groups_passed":34,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
+    return {"synthetic_groups_passed":35,"frozen_actual_guard_with_stub_executor":actual_guard_passed,"production_modified":False,"actual_model_calls":0,"financial_calls":0}
 
 def main():
     parser=argparse.ArgumentParser()

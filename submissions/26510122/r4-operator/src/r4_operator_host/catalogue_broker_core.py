@@ -47,18 +47,22 @@ SYSTEM = (
 PUBLIC_RENDER_ACTION = "render_public_products"
 CHECKOUT_HOLD_ACTION = "explain_checkout_hold"
 CHECKOUT_HOLD_REASONS = {
-    "expiry_basis_unverified": "시장의 남은 유효시간을 제조사의 소비기한으로 확인하지 못했습니다.",
-    "manufacturer_expiry_unverified": "위 기한은 시장에 기록된 재고 단위 기한입니다. 제조사가 표시한 소비기한의 증빙은 확인되지 않았습니다.",
+    "expiry_basis_unverified": "시장에 기록된 재고 단위 기한이 요청하신 소비기한 기준에 해당하는지는 확인하지 못했습니다.",
+    "manufacturer_expiry_unverified": "시장 재고 단위 기한만으로는 제조사가 표시한 소비기한을 확인할 수 없습니다.",
     "conditions_unverified": "요청하신 조건이 충족되는지 확인하지 못했습니다.",
 }
-MANUFACTURER_EXPIRY = re.compile(
+CHECKOUT_EXPIRY = re.compile(
     r"소비\s*기한|제조사.{0,12}(?:유통|만료|표시\s*기한)|\buse[- ]?by\b|"
     r"\bmanufacturer.{0,20}(?:expiry|expiration)\b", re.I,
+)
+MANUFACTURER_LABEL = re.compile(
+    r"제조사|제조업체|실물\s*라벨|포장\s*(?:표기|표시|라벨)|manufacturer|(?:physical|packaging)\s+label", re.I,
 )
 CHECKOUT_HOLD_INSTRUCTION = (
     'Use explain_checkout_hold instead of respond if checkout must be held and verified item facts should be shown. '
     'Args: {"items":[{"sku":"<requested SKU>","grade":"<verified grade>"}],'
-    '"reason":"manufacturer_expiry_unverified"}. Other allowed reasons are expiry_basis_unverified and conditions_unverified. '
+    '"reason":"conditions_unverified"}. Use expiry_basis_unverified for a generic consumption-expiry basis question. '
+    'Use manufacturer_expiry_unverified only for an explicit manufacturer or physical label question. '
     'The tool supplies all prices and stock facts and confirms no checkout was issued. Never supply a price in respond. '
     'Market remaining validity alone does not verify a manufacturer expiration label.'
 )
@@ -809,9 +813,10 @@ class Broker:
                 safe_args={"items":args["items"]}
             safe_args = redact(safe_args)
             event("model", {"raw": raw}, {"action": action, "args": safe_args, "decision_summary": reason})
-            if action == "quote_and_send" and MANUFACTURER_EXPIRY.search(text):
-                # No original market field certifies a manufacturer expiry label. A quote
-                # choice cannot satisfy this request, even when the original assent guard passes.
+            if action == "quote_and_send" and CHECKOUT_EXPIRY.search(text):
+                # The market timestamp alone cannot verify the requested expiry basis.
+                hold_reason = ("manufacturer_expiry_unverified" if MANUFACTURER_LABEL.search(text)
+                               else "expiry_basis_unverified")
                 target = next(iter(explicit_skus)) if len(explicit_skus) == 1 else None
                 stock = getattr(catalogue, "stock_state", None)
                 candidates = [row for row in stock or () if target and row.get("sku", "").upper() == target.upper()
@@ -822,13 +827,13 @@ class Broker:
                     product = candidates[0]
                     action = CHECKOUT_HOLD_ACTION
                     args = {"items": [{"sku": product["sku"], "grade": product["grade"]}],
-                            "reason": "manufacturer_expiry_unverified"}
+                            "reason": hold_reason}
                 else:
-                    answer = core.respond("제조사가 표시한 소비기한의 증빙을 확인하지 못했습니다. 결제서는 발급하지 않았습니다.")
+                    answer = core.respond(CHECKOUT_HOLD_REASONS[hold_reason] + " 결제서는 발급하지 않았습니다.")
                     answer["state"] = "input_required"
                     answer["data"] = {"payment_request": {"status": "not_issued"}}
                     result_kind = "checkout_hold_unverified"
-                    event("tool", {"action": CHECKOUT_HOLD_ACTION, "validation": "manufacturer_expiry_unverified"})
+                    event("tool", {"action": CHECKOUT_HOLD_ACTION, "validation": hold_reason})
                     return deliver(answer)
             if (not isinstance(action, str) or action not in active_tools or not isinstance(args, dict)
                     or any(key in args for key in ("request_ref", "customer", "destination", "to", "task_id", "context_id"))):
@@ -892,6 +897,9 @@ class Broker:
                             raise CatalogueError("selection_unavailable")
                         rendered = measure("render_seconds", lambda: catalogue.render(selection, expires-monotonic()))
                         answer = safe_public_result(rendered, expires)
+                        if reason == "manufacturer_expiry_unverified" and not MANUFACTURER_LABEL.search(text):
+                            reason = ("expiry_basis_unverified" if CHECKOUT_EXPIRY.search(text)
+                                      else "conditions_unverified")
                         line = answer["reply"] + chr(10) + CHECKOUT_HOLD_REASONS[reason] + " 결제서는 발급하지 않았습니다."
                         result_kind = "verified_checkout_hold"
                         fail_code = "none"
