@@ -162,6 +162,8 @@ class NoWallet:
 
 
 class ClassroomDemand:
+    provider = "classroom"
+
     def __init__(self, official, model):
         self.world = official.WORLD
         self.model = model
@@ -223,13 +225,25 @@ class NativeRecorder:
         return "published"
 
 
-def build(operator, *, manifest_sha256):
-    """Return original classroom transport and an independently uncredentialed native recorder."""
-    operator = Path(operator).resolve(strict=True)
-    root = operator.parent / "round-4"
-    manifest = _manifest(operator, manifest_sha256)
-    official = _official(operator)
-    recorder = NativeRecorder(official, root, manifest)
+def _demand_model(official, operator, root):
+    configuration = operator / "runtime/credentials/customer-demand-model.json"
+    try:
+        raw_config = _read(configuration, 4096, private=True)
+    except FileNotFoundError:
+        raw_config = None
+    if raw_config is not None:
+        config = json.loads(raw_config)
+        from customer_demand_openai import MODELS, OpenAIDemand
+        if (not isinstance(config, dict) or set(config) != {"provider", "model"}
+                or config["provider"] != "openai" or not isinstance(config["model"], str)
+                or config["model"] not in MODELS):
+            raise ValueError("invalid demand model configuration")
+        contents = _read(operator / "runtime/credentials/openai.env", 8192, private=True).decode()
+        keys = [line.partition("=")[2].strip() for line in contents.splitlines()
+                if line.startswith("OPENAI_API_KEY=")]
+        if len(keys) != 1:
+            raise ValueError("invalid demand model credential")
+        return OpenAIDemand(keys[0], config["model"])
     token = _read(root / ".kit/worker-token", 2048, private=True).decode().strip()
     if not 16 <= len(token) <= 1024:
         raise ValueError("invalid classroom credential")
@@ -237,4 +251,14 @@ def build(operator, *, manifest_sha256):
     model = official.Model({"llm": {"base": "market"}}, MARKET, model_auth)
     if model.base != MARKET + "/llm/v1" or model.ctx is not model_auth:
         raise ValueError("nonclassroom demand model configured")
-    return ClassroomDemand(official, model), recorder
+    return ClassroomDemand(official, model)
+
+
+def build(operator, *, manifest_sha256):
+    """Choose one authenticated model and an independently uncredentialed native recorder."""
+    operator = Path(operator).resolve(strict=True)
+    root = operator.parent / "round-4"
+    manifest = _manifest(operator, manifest_sha256)
+    official = _official(operator)
+    recorder = NativeRecorder(official, root, manifest)
+    return _demand_model(official, operator, root), recorder

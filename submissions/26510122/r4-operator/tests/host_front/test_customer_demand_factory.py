@@ -115,6 +115,28 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(summary["summary_status"], "published")
         self.assertEqual(self.native_calls, [{"op": "summary"}])
 
+    def test_openai_path_does_not_read_classroom_credential_or_grant_native_tokens(self):
+        self.token.unlink()
+        credential_dir = self.operator / "runtime/credentials"
+        credential_dir.mkdir(mode=0o700, parents=True)
+        config = credential_dir / "customer-demand-model.json"
+        config.write_text(json.dumps({"provider":"openai","model":"gpt-6-luna"}))
+        config.chmod(0o600)
+        key = credential_dir / "openai.env"
+        key.write_text("OPENAI_API_KEY=synthetic-openai-credential")
+        key.chmod(0o600)
+        model, recorder = factory.build(self.operator, manifest_sha256=self.manifest_sha256)
+        self.assertEqual(model.provider, "openai")
+        self.assertEqual(model.model, "gpt-6-luna")
+        self.assertEqual(self.model_contexts, [])
+        self.assertEqual(recorder.box.tools[factory.TOOL]["perm"], self.permission)
+        self.assertEqual(self.toolbox_contexts[0]["tokens"], {})
+        self.assertEqual(self.toolbox_contexts[0]["addresses"], {})
+        config.write_text("null")
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            factory.build(self.operator, manifest_sha256=self.manifest_sha256)
+        self.assertEqual(self.model_contexts, [])
+
     def test_manifest_pin_mismatch_is_rejected_before_sdk(self):
         with self.assertRaisesRegex(ValueError, "manifest pin mismatch"):
             factory.build(self.operator, manifest_sha256="0" * 64)

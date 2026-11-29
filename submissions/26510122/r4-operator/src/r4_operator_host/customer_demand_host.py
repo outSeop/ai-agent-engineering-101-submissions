@@ -247,6 +247,9 @@ def collect_once(operator, state_dir, *, reader, model, recorder, publish_summar
         started = clock()
         summary = {"started_at": started, "status": "ok", "model_calls": 0, "selected": 0,
                    "operator_exclusions_synced": 0, "record_statuses": {}}
+        provider = getattr(model, "provider", None)
+        if provider in ("classroom", "openai"):
+            summary["model_provider"] = provider
         counts = Counter()
         try:
             checkpoint = directory / "checkpoint.json"
