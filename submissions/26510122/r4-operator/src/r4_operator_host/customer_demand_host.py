@@ -23,7 +23,8 @@ import unicodedata
 
 WINDOW = 24 * 60 * 60
 ANSWER_GRACE = 120
-BATCH = 4
+BATCH = 2
+RETRY_COOLDOWN = 300
 BACKLOG = 200
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 INTENTS = {"inquiry", "conditional_purchase", "purchase", "other"}
@@ -231,7 +232,7 @@ def _lock(directory):
             yield True
 
 
-def _load_checkpoint(path, now):
+def _load_checkpoint(path, now, *, future=False):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -244,6 +245,8 @@ def _load_checkpoint(path, now):
     value = json.loads(raw)
     if not isinstance(value, dict) or any(not HEX.fullmatch(ref) or not _timestamp(at) for ref, at in value.items()):
         raise ValueError("invalid checkpoint")
+    if future:
+        return {ref: at for ref, at in value.items() if now < at <= now + RETRY_COOLDOWN}
     return {ref: at for ref, at in value.items() if now - WINDOW <= at <= now}
 
 
@@ -272,9 +275,12 @@ def collect_once(operator, state_dir, *, reader, model, recorder, publish_summar
         if provider in ("classroom", "openai"):
             summary["model_provider"] = provider
         counts = Counter()
+        seen, retry, unprocessed = {}, {}, []
         try:
             checkpoint = directory / "checkpoint.json"
+            retry_path = directory / "retry-after.json"
             seen = _load_checkpoint(checkpoint, started)
+            retry = _load_checkpoint(retry_path, started, future=True)
             pending, exclusions = completed_events(reader(operator), started)
 
             def sync(refs):
@@ -285,13 +291,22 @@ def collect_once(operator, state_dir, *, reader, model, recorder, publish_summar
                         raise ValueError("trusted exclusion sync failed")
                     summary["operator_exclusions_synced"] += len(group)
 
+            def defer(rows):
+                retry_at = clock() + RETRY_COOLDOWN
+                retry.update({row["event_ref"]: retry_at for row in rows})
+                _save_checkpoint(retry_path, retry)
+
             sync(exclusions)
-            backlog = [row for row in pending if row["event_ref"] not in seen][:BACKLOG]
-            batch = backlog[:BATCH]
-            summary.update(selected=len(batch), pending_in_bounded_window=len(backlog))
+            unprocessed = [row for row in pending if row["event_ref"] not in seen]
+            batch = [row for row in unprocessed if row["event_ref"] not in retry][:BATCH]
+            summary.update(selected=len(batch), pending_in_bounded_window=min(len(unprocessed), BACKLOG))
             if batch:
                 summary["model_calls"] = 1
-                interpretations = _model_events(model, batch)
+                try:
+                    interpretations = _model_events(model, batch)
+                except Exception:
+                    defer(batch)
+                    raise
                 _, newest_exclusions = completed_events(reader(operator), clock())
                 late = sorted(set(newest_exclusions) - set(exclusions))
                 sync(late)
@@ -302,21 +317,28 @@ def collect_once(operator, state_dir, *, reader, model, recorder, publish_summar
                         counts["excluded"] += 1
                         continue
                     args = {name: row[name] for name in ("event_ref", "observed_at", "source_text", "outcome")}
-                    result = recorder({"op": "record", **args, "interpretation": interpretations[ref],
-                                       "question_hash": question_hash(row["source_text"]), "source": "external_completed"})
-                    status = result.get("status") if isinstance(result, dict) else None
-                    if status in TERMINAL:
+                    try:
+                        result = recorder({"op": "record", **args, "interpretation": interpretations[ref],
+                                           "question_hash": question_hash(row["source_text"]), "source": "external_completed"})
+                        status = result.get("status") if isinstance(result, dict) else None
+                    except Exception:
+                        status = None
+                    if isinstance(status, str) and status in TERMINAL:
                         seen[ref] = row["observed_at"]
                         _save_checkpoint(checkpoint, seen)
                         counts[status] += 1
                     else:
+                        defer([row])
                         counts["pending"] += 1
             _save_checkpoint(checkpoint, seen)
+            if retry_path.exists():
+                _save_checkpoint(retry_path, retry)
             if counts["pending"]:
                 summary["status"] = "classification_pending"
         except Exception as error:
             # No exception messages or wrapped provider/native payload are copied to receipts.
             summary.update(status="pending_error", error_type=type(error).__name__)
+        summary["deferred"] = sum(row["event_ref"] in retry and row["event_ref"] not in seen for row in unprocessed)
         if publish_summary is not None:
             try:
                 summary["summary_status"] = publish_summary()

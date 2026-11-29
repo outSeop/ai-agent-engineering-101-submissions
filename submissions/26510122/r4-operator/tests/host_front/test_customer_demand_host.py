@@ -161,12 +161,45 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(result["status"], "pending_error")
             self.assertEqual(native.calls, [])
             self.assertNotIn(TEXT, json.dumps(result))
+            self.now += 300
         first = self.run_cycle(reader, Model(), Recorder(fail=True))
         self.assertEqual(first["status"], "classification_pending")
+        self.now += 300
         second = Recorder()
         result = self.run_cycle(reader, Model(), second)
         self.assertEqual(result["record_statuses"], {"recorded": 1})
         self.assertEqual(second.calls[0]["outcome"], "held")
+
+    def test_bad_oldest_batch_defers_and_later_demand_progresses(self):
+        reader = lambda _: dataset([(str(i), NOW - 400 + i, True, "held") for i in range(3)])
+        native = Recorder()
+        bad = self.run_cycle(reader, Model(outcome="timeout"), native)
+        self.assertEqual((bad["pending_in_bounded_window"], bad["deferred"]), (3, 2))
+        self.assertEqual(native.calls, [])
+        good = self.run_cycle(reader, Model(), native)
+        self.assertEqual((good["model_calls"], good["deferred"]), (1, 2))
+        self.assertEqual([call["event_ref"] for call in native.calls], [event_ref("2")])
+        retry = self.directory / "retry-after.json"
+        self.assertEqual(json.loads(retry.read_bytes()), {event_ref(str(i)): NOW+300 for i in range(2)})
+        self.assertEqual(retry.stat().st_mode & 0o777, 0o600)
+
+    def test_only_native_failure_cools_down_and_retries_on_expiry(self):
+        reader = lambda _: dataset([(str(i), NOW - 400 + i, True, "held") for i in range(2)])
+        failed = event_ref("0")
+        recorder = Recorder()
+        def unreliable(args):
+            if args.get("event_ref") == failed:
+                raise RuntimeError("private raw native error")
+            return recorder(args)
+        result = self.run_cycle(reader, Model(), unreliable)
+        self.assertEqual(result["record_statuses"], {"pending":1,"recorded":1})
+        self.assertEqual(result["deferred"], 1)
+        self.assertEqual(self.run_cycle(reader, Model(), recorder)["model_calls"], 0)
+        self.now += 299
+        self.assertEqual(self.run_cycle(reader, Model(), recorder)["model_calls"], 0)
+        self.now += 1
+        self.assertEqual(self.run_cycle(reader, Model(), recorder)["record_statuses"], {"recorded":1})
+        self.assertEqual([call["event_ref"] for call in recorder.calls], [event_ref("1"), failed])
 
     def test_oldest_first_bounded_backlog_and_one_batch_model(self):
         rows = [(f"ref-{i}", NOW - 1000 + i, True, "offered") for i in range(215)]
@@ -175,10 +208,10 @@ class CollectorTests(unittest.TestCase):
         result = self.run_cycle(reader, model, native)
         self.assertEqual(result["pending_in_bounded_window"], 200)
         self.assertEqual(len(model.calls), 1)
-        self.assertEqual(len(native.calls), 4)
-        self.assertEqual([call["event_ref"] for call in native.calls], [event_ref(f"ref-{i}") for i in range(4)])
+        self.assertEqual(len(native.calls), 2)
+        self.assertEqual([call["event_ref"] for call in native.calls], [event_ref(f"ref-{i}") for i in range(2)])
         self.assertEqual(len({call["question_hash"] for call in native.calls}), 1)
-        self.assertEqual(len({call["event_ref"] for call in native.calls}), 4)
+        self.assertEqual(len({call["event_ref"] for call in native.calls}), 2)
         self.assertEqual(question_hash("Ａ  B"), question_hash("a b"))
 
     def test_unavailable_verification_is_never_a_verified_no_match(self):
