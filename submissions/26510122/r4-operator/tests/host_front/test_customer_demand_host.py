@@ -116,6 +116,30 @@ class CollectorTests(unittest.TestCase):
         again = self.run_cycle(reader, Model(), Recorder())
         self.assertEqual(again["model_calls"], 0)
 
+    def test_masks_source_before_model_recorder_and_question_hash(self):
+        private = [
+            ".".join(["J"*16,"K"*17,"L"*18]), "0x"+"1"*64, "0x"+"2"*40,
+            "R"*43, "fixture.mail@example.invalid", "010-1234-5678",
+        ]
+        source = TEXT + " 지갑·권리·송금·연락: " + " ".join(private)
+        events = dataset([("request", NOW - 300, True, "no_match")])
+        events[2]["request"]["payload"]["text"] = source
+        model, native = Model(), Recorder()
+        result = self.run_cycle(lambda _: events, model, native)
+        self.assertEqual(result["record_statuses"], {"recorded": 1})
+        sent = model.calls[0][0]["events"][0]["source_text"]
+        self.assertEqual(native.calls[0]["source_text"], sent)
+        self.assertEqual(native.calls[0]["question_hash"], question_hash(sent))
+        self.assertNotEqual(native.calls[0]["question_hash"], question_hash(source))
+        for value in private:
+            self.assertNotIn(value, json.dumps(model.calls))
+            self.assertNotIn(value, json.dumps(native.calls))
+        self.assertIn("강아지 사료", sent)
+        self.assertIn("배변 패드", sent)
+        constraint = native.calls[0]["interpretation"]["constraints"][0]
+        self.assertEqual((constraint["source_span"], constraint["value"]), ("3만원","3만원"))
+        self.assertIn(constraint["source_span"], sent)
+
     def test_late_probe_filtered_before_record_then_sync_on_later_cycle(self):
         rows = [("late-probe", NOW - 400, True, "held"), ("actual", NOW - 375, True, "offered")]
         reads = iter([dataset(rows), dataset(rows, {"late-probe"})])

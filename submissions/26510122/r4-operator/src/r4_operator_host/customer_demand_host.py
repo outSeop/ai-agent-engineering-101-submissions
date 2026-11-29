@@ -48,6 +48,22 @@ SYSTEM = (
 )
 
 
+# Stateless privacy markers match the original codex-r4 broker transport mask.
+CODES = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])")
+TX = re.compile(r"\b0x[a-fA-F0-9]{64}\b")
+EMAIL = re.compile(r"[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+PHONE = re.compile(r"(?<!\d)(?:\+82[- ]?|0)1[016789](?:[- ]?\d{3,4})[- ]?\d{4}(?!\d)")
+WALLET = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
+JWT = re.compile(r"\b[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b")
+
+
+def _mask_source_text(value):
+    text = str(value)
+    for pattern, label in ((JWT, "signed checkout"), (TX, "transfer reference"), (WALLET, "wallet"), (CODES, "private code"), (EMAIL, "email"), (PHONE, "phone")):
+        text = pattern.sub(f"[{label}]", text)
+    return text
+
+
 def event_ref(ref):
     return sha256(b"r4:customer-demand:event:v1\0" + ref.encode("utf-8")).hexdigest()
 
@@ -112,6 +128,7 @@ def completed_events(data, now):
         text = _payload(customer).get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 1500:
             continue
+        text = _mask_source_text(text)
         final = max(ends, key=lambda row: row["at"])
         if final["at"] > now - ANSWER_GRACE:
             continue
