@@ -104,6 +104,16 @@ def managed_classes(official, *, enable_stock=False, stock_lines=10, native_cust
                 return {"status":"stock_disabled"}
             if args.get("action")=="context":
                 args = dict(args,line_cap=stock_lines)
+            tool = self.tools.get(STOCK_TOOL)
+            if not tool:
+                return {"status": "stock_tool_unavailable"}
+            try:
+                fresh = official.forge_runner.parse_permission((tool["dir"] / "permission.yml").read_text(encoding="utf-8"))
+                if (fresh.get("permission") or {}).get("pay_limit") != 1000000:
+                    from stock_liquidity_admission import verify_stock_liquidity
+                    verify_stock_liquidity(self.root, tool, official.forge_runner.parse_permission)
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                return {"status": "stock_tool_unavailable"}
             result = super().run(STOCK_TOOL,"call",args)
             return result["result"] if result.get("ok") else {"status":"stock_tool_unavailable"}
 
@@ -215,10 +225,16 @@ def managed_classes(official, *, enable_stock=False, stock_lines=10, native_cust
                 perm=tool["perm"] if tool else {}
                 if (set(perm.get("wallet",[]))!={"pay"} or perm.get("exec") or perm.get("handles")
                         or set(perm.get("identity",[]))!={"shop"}
-                        or perm.get("pay_limit")!=1000000
+                        or perm.get("pay_limit") not in (1000000, 2000000)
                         or perm.get("write")!=["state/r4-benefits"]
                         or set(perm.get("network",[]))!={"market.ourolabs.ai","rpc-testnet.maroo.io"}):
                     raise RuntimeError("unexpected background procurement permissions")
+                if perm.get("pay_limit") == 2000000:
+                    try:
+                        from stock_liquidity_admission import verify_stock_liquidity
+                        verify_stock_liquidity(self.root, tool, official.forge_runner.parse_permission)
+                    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
+                        raise RuntimeError("unverified stock liquidity admission") from None
 
             if FORUM_TOOL in self.tools:
                 forum=self.tools[FORUM_TOOL]
