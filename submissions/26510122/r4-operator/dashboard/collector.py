@@ -172,9 +172,17 @@ class Collector:
                 sales = [dict(r) for r in db.execute("SELECT sku,price,cost,created,status,settled FROM sale")]
                 intents = [dict(r) for r in db.execute("SELECT plan_id,sku,qty,total,state,created FROM stock_intent WHERE created>=? ORDER BY created DESC LIMIT 500", (now - 7 * 86400,))]
                 plans = [dict(r) for r in db.execute("SELECT id,planned,status,choices FROM stock_plan WHERE planned>=? ORDER BY planned DESC LIMIT 300", (now - 7 * 86400,))]
-                return sales, intents, plans
+                recovery = None
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('recovery_grant','recovery_use')")}
+                if tables == {"recovery_grant", "recovery_use"}:
+                    recovery = [dict(r) for r in db.execute("""SELECT g.request_ref,g.issued_at,g.expires_at,u.amount,s.status,s.settled
+                        FROM recovery_grant g LEFT JOIN recovery_use u ON u.grant_ref=g.request_ref
+                        LEFT JOIN sale s ON s.id=u.sale_id
+                        WHERE g.expires_at>? OR s.status IN ('issued','cancel_requested','paid','missing') OR s.settled>=?""",
+                        (now - 7 * 86400, now - 7 * 86400))]
+                return sales, intents, plans, recovery
 
-        sales, intents, plans = attempt("매매·매입 장부", ledger_read, ([], [], []))
+        sales, intents, plans, recovery = attempt("매매·매입 장부", ledger_read, ([], [], [], None))
         latest_plan = plans[0] if plans else None
         plan_terms = defaultdict(list)
         plan_finance = None
@@ -194,6 +202,7 @@ class Collector:
 
         data = attempt("실제 문의 추적", lambda: self.trace.read_data(self.op), ([], {}, {}, set(), {}))
         _, groups, customers, known, meta = data
+        recovery_by_ref = {r["request_ref"]: r for r in recovery or []}
         requests, probes = [], []
         for ref, customer in customers.items():
             at = customer.get("at", 0)
@@ -212,12 +221,16 @@ class Collector:
                 candidates = lexical_candidates(item["term"], offers)
                 procurement = [p for p in plan_terms.get(normalize(item["term"]), []) if p["at"] >= at][:4]
                 related.append({**item, "current_candidates": candidates, "procurement_candidates": procurement})
+            grant_ref = sha256(b"r4:service-recovery:grant:v1\0" + ref.encode()).hexdigest()
+            grant = recovery_by_ref.get(grant_ref)
+            benefit = {k: grant[k] for k in ("issued_at", "expires_at", "amount", "status", "settled")} if grant else None
+            linked = bool(grant and grant["amount"] is not None and grant["status"] in {"settled", "refunded"} and grant["settled"] is not None)
             requests.append({"id": eid[:16], "at": at, "items": related, "constraints": conditions,
                              "recorded_outcome": event["outcome"] if event else None,
                              "demand_recorded": bool(event), "trial_eligible": bool(event and event["outcome"] == "no_match" and not conditions),
-                             "settlement_link": "unlinked", **facts})
+                             "settlement_link": "recovery_code_settled" if linked else "unlinked", "recovery": benefit, **facts})
         requests.sort(key=lambda r: r["at"], reverse=True)
-        return {"observed_at": now, "requests": requests, "probes": probes, "sales": sales,
+        return {"observed_at": now, "requests": requests, "probes": probes, "sales": sales, "recovery": recovery,
                 "offers": [{k: r.get(k) for k in ("sku", "name", "grade", "price_credits", "category_path", "expires_at")} for r in offers],
                 "inventory_at": context.get("observed_at"), "inventory_until": context.get("valid_until"),
                 "demand_at": summary.get("observed_at"), "demand_until": summary.get("valid_until"),
@@ -250,6 +263,14 @@ def project(snapshot, hours):
         a = aggregate(snapshot["requests"], snapshot["sales"], start, start + length / bins)
         series.append({k: a[k] for k in ("start", "end", "requests", "offered", "settled")})
     bad = set(snapshot["errors"])
+    recovery = snapshot.get("recovery")
+    recovery_metrics = None if recovery is None else {
+        "issued": sum(in_window(r["issued_at"], now - length, now) for r in recovery),
+        "available": sum(r["amount"] is None and r["expires_at"] > now for r in recovery),
+        "held": sum(r["amount"] is not None and r["status"] in {"issued", "cancel_requested", "paid", "missing"} for r in recovery),
+        "redeemed": sum(r["amount"] is not None and r["status"] in {"settled", "refunded"} and in_window(r["settled"], now - length, now) for r in recovery),
+        "credits": sum(r["amount"] for r in recovery if r["amount"] is not None and r["status"] in {"settled", "refunded"} and in_window(r["settled"], now - length, now)),
+    }
     if "실제 문의 추적" in bad:
         for win in (current, previous):
             for key in ("requests", "replied", "offered", "checkout_requests", "p50_seconds", "p95_seconds", "causes"):
@@ -262,7 +283,9 @@ def project(snapshot, hours):
     return {"schema": "r4-dashboard.v1", "shop": "outseop-r4", "hours": hours,
             "observed_at": now, "current": current, "previous": previous, "requests": rows,
             "series": series, "demand": products[:30], "excluded_probes": sum(in_window(t, now - length, now) for t in snapshot["probes"]),
+            "service_recovery": recovery_metrics,
             "coverage": {"parsed": sum(r["demand_recorded"] for r in rows), "total": len(rows),
-                         "pending_parse": sum(not r["demand_recorded"] for r in rows), "request_settlement_links": 0,
+                         "pending_parse": sum(not r["demand_recorded"] for r in rows),
+                         "request_settlement_links": sum(r["settlement_link"] == "recovery_code_settled" for r in rows),
                          "trace_invalid_lines": snapshot["trace_invalid_lines"]},
             **{k: snapshot[k] for k in ("offers", "inventory_at", "inventory_until", "demand_at", "demand_until", "finance", "finance_at", "intents", "source_status", "errors")}}

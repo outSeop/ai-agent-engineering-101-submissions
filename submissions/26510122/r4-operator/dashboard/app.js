@@ -73,6 +73,13 @@ function renderFunnel() {
   replace('funnel',stages.map(([label,value,note])=>{const el=node('div','stage');el.append(node('label','',label),node('strong','',number(value)),node('small','',note));return el;}));
 }
 
+function renderRecovery() {
+  const r=state.service_recovery;
+  if(!r){replace('recovery-metrics',[node('div','empty','할인 장부가 아직 없거나 확인할 수 없어요.')]);return;}
+  const values=[['신규 발급',r.issued,'선택한 기간'],['미사용 할인',r.available,'현재 전체'],['결제 대기',r.held,'서명된 결제에 적용'],['정산 사용',r.redeemed,'선택한 기간'],['정산 할인액',r.credits,'크레딧 · 선택한 기간']];
+  replace('recovery-metrics',values.map(([label,value,note])=>{const element=node('div','stage');element.append(node('label','',label),node('strong','',number(value)),node('small','',note));return element;}));
+}
+
 function fundRow(label,value,total=false){
   const row=node('div',`fund-row ${total?'total':''}`),right=node('div');
   right.append(node('strong','',number(value)),node('small','',' 크레딧'));row.append(node('span','',label),right);return row;
@@ -93,7 +100,7 @@ function renderQuality() {
   const meter=node('div','quality-meter'),fill=node('span');fill.style.width=`${percentage(c.parsed,c.total)}%`;meter.append(fill);nodes.push(meter);
   row('수요 해석 미기록',`${c.pending_parse}건`);
   row('제외된 운영자 점검',`${state.excluded_probes}건`);
-  row('같은 고객의 정산까지 연결','미연결');
+  row('문의 → 할인권 → 정산 연결',c.request_settlement_links ? `${c.request_settlement_links}건 확인` : '미연결');
   row('장부상 판매가 − 원가',`${number(state.current.ledger_margin)} 크레딧`);
   row('실제 순이익','미검증');
   if (c.trace_invalid_lines) row('해석하지 못한 로그 줄',`${c.trace_invalid_lines}줄`);
@@ -114,6 +121,7 @@ function renderRequests() {
     const time=node('td','',date(r.at));
     const names=node('td','',r.items.length ? r.items.map(i=>i.term).join(' · ') : '수요 해석 미기록');
     const status=node('td'),[label,kind]=causes[r.cause] || ['미분류',''];status.append(tag(label,kind));
+    if(r.recovery){status.append(node('br'),tag(r.settlement_link==='recovery_code_settled'?'할인 사용 정산':'재방문 할인 발급',r.settlement_link==='recovery_code_settled'?'good':'blue'));}
     const count=r.items.reduce((n,i)=>n+i.current_candidates.length,0);
     const inventory=node('td','',state.errors.includes('공개 재고') ? '조회 불가' : !r.demand_recorded ? '대조 불가' : count ? `${count}개 관련 후보` : '이름 일치 없음');
     const latency=node('td','',r.latency_seconds==null?'미확인':`${r.latency_seconds.toFixed(1)}초`);
@@ -170,13 +178,17 @@ function detail(r){
   });
   nodes.push(node('p','detail-note',`매입 탐색 목록 규칙 해당: ${r.trial_eligible?'예 (후보 없음 + 조건 기록 없음)':'아니오 / 해석 미기록'}. 문의가 기록됐어도 조건이 있으면 현재 탐색 목록에 포함되지 않습니다.`));
   nodes.push(node('h3','','이 문의에서 정산까지'));
-  nodes.push(node('div','detail-box','미연결 · 같은 구매자의 매입·정산을 잇는 식별자가 아직 없습니다. 같은 상품이 팔렸다는 이유만으로 이 문의의 성과로 잡지 않습니다.'));
+  if(r.recovery){
+    const benefit=r.recovery;
+    nodes.push(node('div','detail-box',`이 문의에 발급한 할인권이 장부에서 연결됐습니다. 발급 ${date(benefit.issued_at)} · 사용 기한 ${date(benefit.expires_at)}. `+(r.settlement_link==='recovery_code_settled'?`해당 권리코드를 사용한 거래의 정산 ${date(benefit.settled)}, 할인 ${number(benefit.amount)}크레딧${benefit.status==='refunded'?' · 이후 환불 기록 있음':''}.`:benefit.amount!=null?`서명된 결제에 ${number(benefit.amount)}크레딧 할인 예약. 아직 정산은 확인되지 않았습니다.`:'아직 서명된 결제에 사용하지 않았습니다.')));
+    nodes.push(node('p','detail-note','문의 → 할인권 → 결제 → 정산의 장부 연결입니다. 같은 실제 사람이나 가구라는 신원 인증을 뜻하지 않습니다.'));
+  }else nodes.push(node('div','detail-box','미연결 · 이 문의와 같은 구매자의 정산을 직접 잇는 증거가 없습니다. 같은 상품이 팔렸다는 이유만으로 이 문의의 성과로 잡지 않습니다.'));
   replace('detail-body',nodes);$('detail').showModal();
 }
 
 function render(){
   replace('metrics',[metric('실제 문의','requests','건','↗'),metric('상품 제안','offered','건','▦'),metric('결제서 발급','checkout_rows','건','▤'),metric('정산 완료','settled','건','✓')]);
-  renderChart();renderCauses();renderFunnel();renderFunds();renderQuality();renderRequests();renderDemand();
+  renderChart();renderCauses();renderFunnel();renderRecovery();renderFunds();renderQuality();renderRequests();renderDemand();
   const staleInventory=timestamp(state.inventory_until)<Date.now();
   const staleFinance=!state.finance_at || Date.now()/1000-state.finance_at>900;
   const warnings=[...(state.errors.length?[`읽지 못한 소스: ${state.errors.join(', ')}.`]:[]),...(staleInventory?['공개 재고 스냅샷이 만료됐습니다. 현재 재고로 확정하지 마세요.']:[]),...(staleFinance?['마지막 매입 판단이 15분 이상 지났거나 기록이 없습니다. 매입 여력은 현재 값으로 확정할 수 없습니다.']:[])];
