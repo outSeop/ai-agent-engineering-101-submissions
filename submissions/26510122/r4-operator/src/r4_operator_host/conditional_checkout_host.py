@@ -24,6 +24,7 @@ NUMERIC_CONDITIONS = {
 }
 NOT_ISSUED = {"status": "not_issued"}
 MIN_EXECUTE_SECONDS = 15
+MAX_EXPIRY_TIMESTAMP = 253402300799  # UTC 9999-12-31T23:59:59
 SYSTEM = (
     "Select at most one exact product from the current evidence for this customer's conditional request. "
     "Return only JSON with action (conditional_quote or hold), item ({sku,grade,price_credits} or null), "
@@ -127,7 +128,9 @@ class ConditionalCheckout:
                     or not isinstance(row["kind"], str) or type(row["food_expiry_verified"]) is not bool
                     or type(row["min_price_credits"]) is not int
                     or not 0 < row["min_price_credits"] <= _identity(row)[2]
-                    or row["expires_at"] is not None and type(row["expires_at"]) is not int):
+                    or row["expires_at"] is not None and (
+                        type(row["expires_at"]) not in (int, float)
+                        or not 0 < row["expires_at"] <= MAX_EXPIRY_TIMESTAMP)):
                 raise ValueError("invalid conditional preparation row")
         rows = {_identity(row) for row in source}
         targets = {sku.upper() for sku in target_skus}

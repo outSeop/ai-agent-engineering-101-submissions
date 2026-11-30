@@ -83,6 +83,44 @@ class ConditionalCheckoutTests(unittest.TestCase):
         self.assertTrue(matches_conditional_request("원두 200g이고 7560원이면 결제서 부탁합니다."))
         self.assertFalse(matches_conditional_request("원두 200g 가격만 안내해 주세요."))
 
+    def test_expiry_accepts_native_fractional_timestamp_without_rewriting_it(self):
+        for expiry in (1797596971.0, 1797596971.125, None, float("nan"), float("inf"), True, 0, 253402300800):
+            with self.subTest(expiry=expiry):
+                calls = []
+                row = {"sku":"G00000001", "name":"상품", "grade":"B", "kind":"food",
+                       "price_credits":7560, "min_price_credits":6300, "expires_at":expiry,
+                       "food_expiry_verified":True}
+
+                def native(args, *, timeout):
+                    calls.append(args["op"])
+                    if args["op"] == "prepare":
+                        return {"status":"prepared", "snapshot":"e"*64, "observed_at":1, "valid_until":100,
+                                "rows":[row], "payment_request":{"status":"not_issued"}}
+                    return {"reply":"보류"}
+
+                class Model:
+                    def complete(self, messages, **kwargs):
+                        observed = json.loads(messages[1]["content"])["rows"][0]["expires_at"]
+                        self.seen = observed
+                        return json.dumps({"action":"hold", "item":None, "conditions":[],
+                                           "assent_span":None, "product_span":None})
+
+                model = Model()
+                def answer():
+                    return ConditionalCheckout(native, clock=lambda:2).answer(
+                        "조회", model, public_text="조회", timeout=20, model_timeout=4, broker={})
+
+                if expiry is None or type(expiry) is float and 0 < expiry < 253402300799:
+                    self.assertEqual(answer()["reply"], "보류")
+                    self.assertEqual(model.seen, expiry)
+                    self.assertIs(type(model.seen), type(expiry))
+                    self.assertEqual(calls, ["prepare", "execute"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "invalid conditional preparation row"):
+                        answer()
+                    self.assertFalse(hasattr(model, "seen"))
+                    self.assertEqual(calls, ["prepare"])
+
     def test_binding_checks_pinned_tool_and_dependency_before_sdk_dispatch(self):
         from hashlib import sha256
         from types import SimpleNamespace
