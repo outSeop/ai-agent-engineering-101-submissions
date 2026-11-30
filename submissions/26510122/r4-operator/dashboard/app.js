@@ -121,6 +121,7 @@ function renderRequests() {
     const time=node('td','',date(r.at));
     const names=node('td','',r.items.length ? r.items.map(i=>i.term).join(' · ') : '수요 해석 미기록');
     const status=node('td'),[label,kind]=causes[r.cause] || ['미분류',''];status.append(tag(label,kind));
+    if(r.cause==='offered' && r.validations.includes('conditional_checkout_hold'))status.append(node('br'),tag('결제 조건 미확정','warning'));
     if(r.recovery){status.append(node('br'),tag(r.settlement_link==='recovery_code_settled'?'할인 사용 정산':'재방문 할인 발급',r.settlement_link==='recovery_code_settled'?'good':'blue'));}
     const count=r.items.reduce((n,i)=>n+i.current_candidates.length,0);
     const inventory=node('td','',state.errors.includes('공개 재고') ? '조회 불가' : !r.demand_recorded ? '대조 불가' : count ? `${count}개 관련 후보` : '이름 일치 없음');
@@ -161,6 +162,7 @@ function detail(r){
   $('detail-title').textContent=r.items.map(i=>i.term).join(' · ') || '수요 해석 미기록';
   const nodes=[node('p','detail-meta',`${date(r.at)} KST · 문의 ${r.id} · 응답 ${r.latency_seconds==null?'미확인':r.latency_seconds.toFixed(1)+'초'}`)];
   const [label,kind]=causes[r.cause]||['미분류',''];nodes.push(tag(label,kind));
+  if(r.cause==='offered' && r.validations.includes('conditional_checkout_hold'))nodes.push(node('p','','상품 사실은 안내했지만 구매 대상이나 결제 조건은 아직 확정되지 않아 결제서는 발급하지 않았습니다.'));
   nodes.push(node('h3','','문의 당시 확인된 근거'));
   const box=node('div','detail-box');
   const explanations={exact_not_owned:'전체 보유 재고에서 요청한 SKU가 없는 것을 확인했습니다. 허용한 경우에만 실제 대안을 안내하며, 발급된 회복할인은 별도 장부로 확인합니다.',owned_unavailable:'보유 기록은 있으나 예약·기한·가격 조건 등으로 현재 판매 가능한 단위를 확인하지 못했습니다. 미보유 할인 사유로 사용하지 않습니다.',no_candidate:'당시 공개 재고 조회가 전체 범위를 확인했고, 선택된 상품은 0개였습니다. 조건을 모두 충족하는 상품이 시장 전체에 없다는 뜻은 아닙니다.',conditions_held:'조건부 구매 요청 또는 가격·등급·유통기한 등 확인 때문에 결제서 발급이 보류됐습니다. 이 상태만으로 품절을 단정할 수 없습니다.',offered:'실제 공개 재고에서 1개 이상의 상품 후보를 골라 안내했습니다. 실제 결제·정산은 별도 장부 증거가 필요합니다.',checkout:'서명된 결제서가 전달된 기록이 있습니다. 송금·정산 완료와는 별도 단계입니다.',response_error:'모델 오류 또는 실패 응답 기록이 있습니다. 재고 부족과는 구분됩니다.',lookup_unverified:'재고 조회 결과를 검증하지 못했습니다. 품절로 집계하지 않습니다.',in_progress:'아직 고객 응답 전달 기록이 없습니다. 처리 진행 또는 로그 지연 여부를 확인해야 합니다.',unclassified:'현재 로그의 최종 상태만으로 원인을 확정할 수 없습니다.'};
