@@ -182,7 +182,8 @@ def pinned_conditional_tool(official, bundle, root, record, read_input, toolbox)
     from hashlib import sha256
 
     if (not isinstance(record, dict) or set(record) != {"tool", "version", "directory", "files"}
-            or record["tool"] != TOOL or record["directory"] != TOOL or record["version"] != 4
+            or record["tool"] != TOOL or record["directory"] != TOOL
+            or type(record["version"]) is not int or record["version"] < 4
             or not isinstance(record["files"], dict) or set(record["files"]) != FILES):
         raise ValueError("invalid conditional native binding")
     folder = bundle / TOOL
@@ -192,11 +193,11 @@ def pinned_conditional_tool(official, bundle, root, record, read_input, toolbox)
         blobs = {name: read_input(folder / name) for name in FILES}
         hashes = {name: sha256(content).hexdigest() for name, content in blobs.items()}
         receipt = json.loads(blobs["forge.json"])
-        if (hashes != record["files"] or receipt.get("tool") != TOOL or receipt.get("version") != 4
+        if (hashes != record["files"] or receipt.get("tool") != TOOL or receipt.get("version") != record["version"]
                 or receipt.get("sha256") != {name: hashes[name] for name in FILES - {"forge.json"}}):
             raise ValueError("conditional native provenance mismatch")
         permission = official.forge_runner.parse_permission(blobs["permission.yml"].decode("utf-8"))
-        if permission.get("version") != 4 or permission.get("permission") != SIGN_ONLY:
+        if permission.get("version") != record["version"] or permission.get("permission") != SIGN_ONLY:
             raise ValueError("conditional native capability mismatch")
         if any(sha256(read_input(prior / name)).hexdigest() != digest for name, digest in PRIOR_V2.items()):
             raise ValueError("conditional native dependency mismatch")
