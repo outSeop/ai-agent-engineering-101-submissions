@@ -6,7 +6,7 @@ const times = new Intl.DateTimeFormat('ko-KR', {timeZone:'Asia/Seoul',hour:'2-di
 const timestamp = (value) => typeof value === 'number' ? value * 1000 : Date.parse(value);
 const date = (value) => Number.isFinite(timestamp(value)) ? dates.format(new Date(timestamp(value))) : '미기록';
 const ago = (value) => { const n = Math.max(0, Date.now()/1000 - timestamp(value)/1000); return !value || !Number.isFinite(n) ? '시각 미기록' : n < 60 ? '방금 갱신' : n < 3600 ? `${Math.floor(n/60)}분 전 갱신` : `${Math.floor(n/3600)}시간 전 갱신`; };
-const causes = {no_candidate:['재고 후보 없음','warning'],conditions_held:['조건 확인 보류','warning'],offered:['상품 제안','good'],checkout:['결제서 전달','blue'],response_error:['응답 실패','warning'],lookup_unverified:['조회 검증 불가','warning'],in_progress:['응답 진행 중',''],plain_text:['일반 문구 응답',''],unclassified:['추가 분류 필요','']};
+const causes = {exact_not_owned:['요청 SKU 미보유','warning'],owned_unavailable:['보유·판매 불가','warning'],no_candidate:['재고 후보 없음','warning'],conditions_held:['조건 확인 보류','warning'],offered:['상품 제안','good'],checkout:['결제서 전달','blue'],response_error:['응답 실패','warning'],lookup_unverified:['조회 검증 불가','warning'],in_progress:['응답 진행 중',''],plain_text:['일반 문구 응답',''],unclassified:['추가 분류 필요','']};
 const conditionNames = {price_max:'최대 가격',quantity:'수량',grade:'등급',expiry:'유통기한',other:'기타 조건'};
 const stateNames = {reserved:'예약',no_purchase:'구매 없음',sending:'전송 중',unknown:'전송 불확실',paid:'지급',accepted:'접수',arrived:'입고'};
 let state = null;
@@ -163,7 +163,7 @@ function detail(r){
   const [label,kind]=causes[r.cause]||['미분류',''];nodes.push(tag(label,kind));
   nodes.push(node('h3','','문의 당시 확인된 근거'));
   const box=node('div','detail-box');
-  const explanations={no_candidate:'당시 공개 재고 조회가 전체 범위를 확인했고, 선택된 상품은 0개였습니다. 조건을 모두 충족하는 상품이 시장 전체에 없다는 뜻은 아닙니다.',conditions_held:'조건부 구매 요청 또는 가격·등급·유통기한 등 확인 때문에 결제서 발급이 보류됐습니다. 이 상태만으로 품절을 단정할 수 없습니다.',offered:'실제 공개 재고에서 1개 이상의 상품 후보를 골라 안내했습니다. 실제 결제·정산은 별도 장부 증거가 필요합니다.',checkout:'서명된 결제서가 전달된 기록이 있습니다. 송금·정산 완료와는 별도 단계입니다.',response_error:'모델 오류 또는 실패 응답 기록이 있습니다. 재고 부족과는 구분됩니다.',lookup_unverified:'재고 조회 결과를 검증하지 못했습니다. 품절로 집계하지 않습니다.',in_progress:'아직 고객 응답 전달 기록이 없습니다. 처리 진행 또는 로그 지연 여부를 확인해야 합니다.',unclassified:'현재 로그의 최종 상태만으로 원인을 확정할 수 없습니다.'};
+  const explanations={exact_not_owned:'전체 보유 재고에서 요청한 SKU가 없는 것을 확인했습니다. 허용한 경우에만 실제 대안을 안내하며, 발급된 회복할인은 별도 장부로 확인합니다.',owned_unavailable:'보유 기록은 있으나 예약·기한·가격 조건 등으로 현재 판매 가능한 단위를 확인하지 못했습니다. 미보유 할인 사유로 사용하지 않습니다.',no_candidate:'당시 공개 재고 조회가 전체 범위를 확인했고, 선택된 상품은 0개였습니다. 조건을 모두 충족하는 상품이 시장 전체에 없다는 뜻은 아닙니다.',conditions_held:'조건부 구매 요청 또는 가격·등급·유통기한 등 확인 때문에 결제서 발급이 보류됐습니다. 이 상태만으로 품절을 단정할 수 없습니다.',offered:'실제 공개 재고에서 1개 이상의 상품 후보를 골라 안내했습니다. 실제 결제·정산은 별도 장부 증거가 필요합니다.',checkout:'서명된 결제서가 전달된 기록이 있습니다. 송금·정산 완료와는 별도 단계입니다.',response_error:'모델 오류 또는 실패 응답 기록이 있습니다. 재고 부족과는 구분됩니다.',lookup_unverified:'재고 조회 결과를 검증하지 못했습니다. 품절로 집계하지 않습니다.',in_progress:'아직 고객 응답 전달 기록이 없습니다. 처리 진행 또는 로그 지연 여부를 확인해야 합니다.',unclassified:'현재 로그의 최종 상태만으로 원인을 확정할 수 없습니다.'};
   explanations.plain_text='일반 텍스트로 응답했고, 검증된 상품 후보를 골라 전달한 기록은 확인되지 않습니다. 응답이 왔다는 사실과 실제 상품 제안을 구분합니다.';
   box.append(node('p','',explanations[r.cause]||'추가 확인 필요'),node('p','detail-note',`검증 레이블: ${r.validations.join(', ') || '미기록'} · 선택 ${r.selected_count==null?'미기록':r.selected_count+'개'} · 전체 범위 확인 ${r.coverage_complete?'예':'미확인'}`));nodes.push(box);
   nodes.push(node('h3','','기록된 조건'));

@@ -42,6 +42,21 @@ class EvidenceTests(unittest.TestCase):
         facts = classify([tool(validation="conditional_checkout_hold", selected_count=0, coverage={"complete": True}), complete()])
         self.assertEqual(facts["cause"], "conditions_held")
 
+    def test_missing_exact_sku_can_have_real_alternatives_without_hiding_absence(self):
+        facts = classify([tool(validation="conditional_checkout_hold"),
+            tool(action="conditional_inventory_information", validation="verified_native_absence",
+                 selected_count=0, info_count=2, inventory_status="not_owned", coverage={"complete": True}), complete()])
+        self.assertEqual(facts["cause"], "exact_not_owned")
+        self.assertEqual(facts["selected_count"], 2)
+        self.assertFalse(facts["checkout"])
+
+    def test_info_is_visible_while_payment_conditions_remain_held(self):
+        facts = classify([tool(validation="conditional_checkout_hold"),
+            tool(action="conditional_inventory_information", validation="verified_native_information",
+                 selected_count=1, info_count=1, inventory_status="available"), complete()])
+        self.assertEqual(facts["cause"], "offered")
+        self.assertIn("conditional_checkout_hold", facts["validations"])
+
     def test_signed_checkout_is_not_a_settlement(self):
         facts = classify([tool(validation="signed_checkout"), complete()])
         request = {"at": 20, **facts}

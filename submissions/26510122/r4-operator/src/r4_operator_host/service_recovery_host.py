@@ -39,6 +39,39 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
+def conditional_witness(answer, text, now):
+    """Accept only fresh evidence returned by the pinned native invocation.
+
+    This digest identifies the public receipt, not the native private snapshot
+    file. Never call this on a model decision or client-supplied payload.
+    """
+    data = answer.get("data", {})
+    evidence = answer.get("inventory_evidence", data.get("inventory_evidence"))
+    if not isinstance(evidence, dict) or evidence.get("complete") is not True:
+        return None
+    observed, valid = evidence.get("observed_at"), evidence.get("valid_until")
+    if (type(observed) not in (int, float) or type(valid) not in (int, float)
+            or not math.isfinite(observed) or not math.isfinite(valid)
+            or not observed <= now < valid or valid - observed > 300
+            or not isinstance(evidence.get("snapshot"), str) or not HASH.fullmatch(evidence["snapshot"])):
+        return None
+    status, sku = evidence.get("status"), evidence.get("sku")
+    if status == "not_owned":
+        literals = {s.upper() for s in re.findall(r"(?<![A-Za-z0-9])[FG][a-fA-F0-9]{8}(?![A-Za-z0-9])", text)}
+        if not isinstance(sku, str) or literals != {sku.upper()}:
+            return None
+    elif status == "no_candidate":
+        span = evidence.get("product_span")
+        if sku is not None or not isinstance(span, str) or not span.strip() or span not in text:
+            return None
+    else:
+        return None
+    return {"action": "conditional_inventory_information", "validation": "verified_native_absence",
+            "source": "pinned_conditional_checkout6", "snapshot": sha256(canonical(evidence)).hexdigest(),
+            "receipt": evidence, "selected_count": 0,
+            "coverage": {"complete": True, "omitted": 0}}
+
+
 class RecoveryLane:
     def __init__(self, policy, snapshot, clock=time.time, signing_key=None):
         self.policy, self.snapshot, self.clock = Path(policy), Path(snapshot), clock
@@ -60,10 +93,15 @@ class RecoveryLane:
         public = signing.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
         if public != policy["verify_key"]:
             return None
-        raw = protected(self.snapshot, 2 * 1024 * 1024)
-        if sha256(raw).hexdigest() != witness["snapshot"]:
-            return None
-        context = json.loads(raw)
+        if witness.get("source") == "pinned_conditional_checkout6":
+            context = witness["receipt"]
+            if sha256(canonical(context)).hexdigest() != witness["snapshot"]:
+                return None
+        else:
+            raw = protected(self.snapshot, 2 * 1024 * 1024)
+            if sha256(raw).hexdigest() != witness["snapshot"]:
+                return None
+            context = json.loads(raw)
         valid = context.get("valid_until")
         observed = context.get("observed_at")
         if (type(valid) not in (int, float) or type(observed) not in (int, float)
@@ -131,13 +169,17 @@ class RecoveryDelivery:
         if not isinstance(payload, dict):
             return
         self.ref = ref
-        if role == "model" and payload.get("action") == "select_public_candidates":
+        if role == "model" and payload.get("action") in {"select_public_candidates", "conditional_product_selection"}:
             self.intent = payload.get("product_inquiry") is True
         if role == "model_error":
             self.disabled = True
         if role == "tool":
             coverage = payload.get("coverage")
-            if (payload.get("action") == "single_inquiry" and payload.get("validation") == "verified_public_renderer"
+            valid_source = ((payload.get("action") == "single_inquiry" and payload.get("validation") == "verified_public_renderer")
+                            or (payload.get("action") == "conditional_inventory_information"
+                                and payload.get("validation") == "verified_native_absence"
+                                and payload.get("source") == "pinned_conditional_checkout6"))
+            if (valid_source
                     and type(payload.get("selected_count")) is int and payload["selected_count"] == 0
                     and isinstance(coverage, dict) and coverage.get("complete") is True and coverage.get("omitted") == 0
                     and isinstance(payload.get("snapshot"), str) and HASH.fullmatch(payload["snapshot"])):

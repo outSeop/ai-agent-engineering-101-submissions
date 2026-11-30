@@ -523,6 +523,25 @@ class Broker:
                     result_kind = "signed_checkout" if signed else "conditional_checkout_hold"
                     event("tool", {"action": "conditional_checkout", "validation": result_kind,
                                    "customer_channel": "signed_checkout" if signed else "customer_text"})
+                    summary = getattr(conditional, "last_decision", None) or {}
+                    event("model", {"action": "conditional_product_selection", "Model_calls": 1,
+                                    "product_inquiry": summary.get("product_inquiry") is True,
+                                    "selection_action": summary.get("action"),
+                                    "info_count": summary.get("info_count", 0)})
+                    if not signed and isinstance(data, dict):
+                        from service_recovery_host import conditional_witness
+                        witness = conditional_witness(answer, mask(text), time())
+                        inventory_evidence = answer.get("inventory_evidence", data.get("inventory_evidence"))
+                        facts = answer.get("verified_facts", data.get("verified_facts", []))
+                        fact_count = len(facts) if isinstance(facts, list) else int(isinstance(facts, dict) and bool(facts))
+                        if inventory_evidence or fact_count:
+                            answer["state"] = "input_required"
+                        information = witness or {"action": "conditional_inventory_information",
+                              "validation": "verified_native_information" if fact_count else "no_verified_information",
+                              "selected_count": fact_count}
+                        information["info_count"] = fact_count
+                        information["inventory_status"] = inventory_evidence.get("status") if isinstance(inventory_evidence, dict) else None
+                        event("tool", information)
                     return deliver(answer)
                 except Exception:
                     self.model_used = bool(getattr(self.model, "calls", False))

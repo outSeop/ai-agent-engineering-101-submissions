@@ -37,6 +37,8 @@ class ConditionalCheckoutTests(unittest.TestCase):
             return loop.answer(inquiry, Model(), public_text=inquiry, timeout=timeout, model_timeout=4, broker=private, target_skus=targets)
         if expect_execute:
             self.assertEqual(run()["reply"], "도구 응답")
+            if timeout < 15:
+                self.assertGreater(calls[-1].pop("budget_seconds"), 0)
             self.assertEqual(calls[-1], {"op": "execute", "snapshot": "f" * 64, "text": inquiry,
                                          "decision": expected_decision or decision,
                                          "broker": (private | {"requested_sku": targets[0]})
@@ -65,13 +67,27 @@ class ConditionalCheckoutTests(unittest.TestCase):
             self.exercise({"action": "hold", "item": item, "assent_span": span, "product_span": None, "conditions": []},
                           expect_execute=False)
 
-    def test_valid_quote_that_lacks_issuer_budget_stops_before_execute(self):
-        self.exercise({"action": "conditional_quote",
+    def test_short_budget_still_gets_read_only_inventory_without_signing(self):
+        decision = {"action": "conditional_quote",
                        "item": {"sku": "G00000001", "grade": "B", "price_credits": 7560},
                        "assent_span": "결제서 부탁합니다", "product_span": "원두",
                        "conditions": [{"source_span": "7560원이면", "kind": "price_credits",
-                                       "operator": "eq", "value": 7560}]},
-                      expect_execute=False, timeout=14)
+                                       "operator": "eq", "value": 7560}]}
+        self.exercise(decision, expect_execute=True, timeout=14,
+                      expected_decision=decision | {"action": "hold"})
+
+    def test_public_references_survive_payment_target_mismatch(self):
+        decision = {"action": "hold", "item": {"sku": "G00000001", "grade": "B", "price_credits": 7560},
+                    "info_items": [{"sku": "G00000001", "grade": "B", "price_credits": 7560}],
+                    "conditions": [], "assent_span": None, "product_span": "G00000002"}
+        self.exercise(decision, expect_execute=True, targets=("G00000002",),
+                      inquiry="G00000002 없으면 대안 보여주세요. 재고 확인 후 결제서 부탁합니다.")
+
+    def test_information_references_cannot_invent_stock_or_price(self):
+        base = {"action": "hold", "item": None, "conditions": [], "assent_span": None, "product_span": "원두"}
+        for info in ([{"sku": "G00000002", "grade": "B", "price_credits": 7560}],
+                     [{"sku": "G00000001", "grade": "B", "price_credits": 1}]):
+            self.exercise(base | {"info_items": info}, expect_execute=False)
 
     def test_named_quote_requires_original_product_span_or_trusted_target(self):
         decision = {"action":"conditional_quote",
@@ -87,6 +103,9 @@ class ConditionalCheckoutTests(unittest.TestCase):
         self.assertTrue(matches_conditional_request("소비기한을 확인할 때까지 결제서 발급하지 마세요."))
         self.assertTrue(matches_conditional_request("원두 200g이고 7560원이면 결제서 부탁합니다."))
         self.assertFalse(matches_conditional_request("원두 200g 가격만 안내해 주세요."))
+        self.assertTrue(matches_conditional_request("수세미랑 휴지 재고와 등급을 보여주세요. 확인되는 물건만 살게요."))
+        self.assertTrue(matches_conditional_request("우유 가격 알려주세요. 조건이 맞으면 구매할게요."))
+        self.assertFalse(matches_conditional_request("G00000001 지금 구매할게요."))
 
     def test_hold_without_item_enriches_only_an_unambiguous_current_literal_sku(self):
         sku = "G00000001"
@@ -107,6 +126,24 @@ class ConditionalCheckoutTests(unittest.TestCase):
                           multiple_rows=multiple_rows)
         self.exercise(hold | {"action":"conditional_quote","product_span":sku},
                       expect_execute=False, inquiry=f"{sku} {request}", targets=(sku,))
+
+    def test_mixed_information_and_purchase_language_does_not_require_a_magic_phrase(self):
+        for request in [
+            "휴지 있나요? 상품명, 가격, 용량 알려주세요. 필요한 것만 살게요.",
+            "면류 재고랑 기한 보여주세요. 맞으면 구매하겠습니다.",
+            "장갑 이름과 등급 알려주시면 확인되는 물건만 살게요.",
+            "가격이랑 소비기한 보고 살게요.",
+            "재고 먼저 확인하고 사고 싶어요.",
+            "Show stock and price. I will buy suitable items.",
+        ]:
+            with self.subTest(request=request):
+                self.assertTrue(matches_conditional_request(request))
+        for request in ["휴지 재고와 가격만 알려주세요.", "G00000001 지금 구매할게요.",
+                        "이거 살게요.", "안녕하세요.", "구매 가능한 제품의 가격만 알려 주세요.",
+                        "가격 4,500 크레딧에 지금 구매합니다.", "주문할 수 있나요? 가격과 등급을 알려 주세요.",
+                        "가격이 저렴해 보여요. 주문하겠습니다."]:
+            with self.subTest(request=request):
+                self.assertFalse(matches_conditional_request(request))
 
     def test_expiry_accepts_native_fractional_timestamp_without_rewriting_it(self):
         for expiry in (1797596971.0, 1797596971.125, None, float("nan"), float("inf"), True, 0, 253402300800):

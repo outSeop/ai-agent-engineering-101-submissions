@@ -6,7 +6,7 @@ import unittest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from service_recovery_host import RecoveryLane, canonical
+from service_recovery_host import RecoveryLane, canonical, conditional_witness
 
 
 class RecoveryHostTests(unittest.TestCase):
@@ -118,6 +118,34 @@ class RecoveryHostTests(unittest.TestCase):
         delivery.observe("trace-id", "model_error", {"kind": "timeout"})
         self.assertEqual(delivery.apply(self.answer()), self.answer())
         self.assertEqual(self.calls, [])
+
+    def test_native_absence_uses_fresh_public_receipt_and_keeps_coupon_one_time(self):
+        evidence = {"status": "not_owned", "sku": "G00000002", "snapshot": "a" * 64,
+                    "observed_at": 990, "valid_until": 1100, "complete": True}
+        answer = self.answer() | {"inventory_evidence": evidence}
+        witness = conditional_witness(answer, "G00000002 재고 확인 후 결제서 부탁합니다", self.now)
+        self.assertIsNotNone(witness)
+        delivery = self.lane.delivery(self.native, {})
+        delivery.observe("conditional-trace", "model", {"action": "conditional_product_selection", "product_inquiry": True})
+        delivery.observe("conditional-trace", "tool", witness)
+        self.assertIn("service_recovery", delivery.apply(answer)["data"])
+        self.assertEqual(self.calls[0]["snapshot_sha256"], sha256(canonical(evidence)).hexdigest())
+        delivery.apply(answer)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_owned_unavailable_stale_or_unrelated_native_evidence_gets_no_coupon(self):
+        base = {"status": "not_owned", "sku": "G00000002", "snapshot": "a" * 64,
+                "observed_at": 990, "valid_until": 1100, "complete": True}
+        for change in ({"status": "owned_unavailable"}, {"status": "available"},
+                       {"valid_until": 999}, {"complete": False}, {"sku": "G00000003"}):
+            self.assertIsNone(conditional_witness({"data": {"inventory_evidence": base | change}},
+                                                 "G00000002", self.now))
+
+    def test_native_no_candidate_is_not_definite_stockout(self):
+        evidence = {"status": "no_candidate", "sku": None, "product_span": "공예 도구",
+                    "snapshot": "a" * 64, "observed_at": 990, "valid_until": 1100, "complete": True}
+        self.assertIsNotNone(conditional_witness({"inventory_evidence": evidence}, "공예 도구 찾아요", self.now))
+        self.assertIsNone(conditional_witness({"inventory_evidence": evidence}, "과자 찾아요", self.now))
 
 
 if __name__ == "__main__":

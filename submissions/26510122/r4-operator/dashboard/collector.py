@@ -53,6 +53,10 @@ def classify(rows):
     channels = {p.get("customer_channel") for p in tools if isinstance(p.get("customer_channel"), str)}
     counts = [p["selected_count"] for p in tools if type(p.get("selected_count")) is int]
     selected = counts[-1] if counts else None
+    information = [p for p in tools if p.get("action") == "conditional_inventory_information"]
+    inventory_status = information[-1].get("inventory_status") if information else None
+    if information and type(information[-1].get("info_count")) is int:
+        selected = information[-1]["info_count"]
     complete = any(p.get("coverage", {}).get("complete") is True for p in tools if isinstance(p.get("coverage"), dict))
     ends = [r for r in rows if r.get("role") == "customer_received"]
     final = max(ends, key=lambda r: r.get("at", 0)) if ends else None
@@ -63,7 +67,13 @@ def classify(rows):
         cause = "checkout"
     elif final and final.get("payload", {}).get("state") in {"failed", "canceled"}:
         cause = "response_error"
-    elif labels & {"conditional_checkout_hold", "verified_checkout_hold", "checkout_hold_unverified", "manufacturer_expiry_unverified"}:
+    elif inventory_status == "not_owned":
+        cause = "exact_not_owned"
+    elif inventory_status == "owned_unavailable":
+        cause = "owned_unavailable"
+    elif selected is not None and selected > 0:
+        cause = "offered"
+    elif labels & {"conditional_checkout_hold", "verified_checkout_hold", "checkout_hold_unverified", "manufacturer_expiry_unverified"} and inventory_status != "no_candidate":
         cause = "conditions_held"
     elif selected == 0 and complete:
         cause = "no_candidate"
@@ -82,6 +92,7 @@ def classify(rows):
     starts = [r["at"] for r in rows if r.get("role") == "customer" and isinstance(r.get("at"), (int, float))]
     seconds = max(0, final["at"] - min(starts)) if starts and final else None
     return {"cause": cause, "selected_count": selected, "coverage_complete": complete,
+            "inventory_status": inventory_status,
             "checkout": checkout, "replied": bool(final), "latency_seconds": round(seconds, 2) if seconds is not None else None,
             "validations": sorted(labels)[:12]}
 

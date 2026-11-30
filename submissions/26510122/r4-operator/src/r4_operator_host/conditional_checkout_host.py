@@ -13,6 +13,12 @@ CONDITIONS = re.compile(
     r"면|경우|조건|확인|재고|소비\s*기한|유통\s*기한|포장|용량|등급|가격|"
     r"\b(?:if|provided|verify|expiry|pack|grade|price)\b", re.I
 )
+PURCHASE_SPEECH = re.compile(
+    r"살게|사겠|사고\s*싶|(?:구매|주문)\s*(?:할(?:게|래|예정|겁니다|거예요)|하겠|합니다|하려|하고\s*싶|하자)|"
+    r"\bI\s+(?:will|would like to|want to)\s+(?:buy|purchase)\b", re.I
+)
+FACTS_REQUEST = re.compile(r"재고|상품명|이름|용량|가격|등급|소비\s*기한|유통\s*기한|\b(?:stock|grade|expiry|price)\b", re.I)
+ASK_FACTS = re.compile(r"알려|안내|보여\s*(?:주|줘|달|줄)|확인|얼마|보고|있(?:나요|는지|으면|습니까)|\b(?:show|tell|check|available)\b", re.I)
 SHA256 = re.compile(r"[a-f0-9]{64}")
 SKU = re.compile(r"[FG][a-fA-F0-9]{8}")
 LITERAL_SKU = re.compile(r"(?<![A-Za-z0-9])[FG][a-fA-F0-9]{8}(?![A-Za-z0-9])")
@@ -27,10 +33,17 @@ NOT_ISSUED = {"status": "not_issued"}
 MIN_EXECUTE_SECONDS = 15
 MAX_EXPIRY_TIMESTAMP = 253402300799  # UTC 9999-12-31T23:59:59
 SYSTEM = (
-    "Select at most one exact product from the current evidence for this customer's conditional request. "
+    "First select actual inventory to ANSWER this customer's product inquiry, separately from permission to issue payment. "
+    "Include info_items: up to three distinct exact {sku,grade,price_credits} references from rows. "
+    "For a broad category inquiry select relevant available products; do not withhold facts merely because payment is on hold. "
+    "For an exact missing SKU use item null; use info_items [] unless the customer explicitly permits alternatives, in which case select real alternatives. "
+    "For a positive request containing one literal SKU, copy that SKU itself as product_span, including when it is absent. "
+    "A statement that an alternative may be shown is not assent to BUY the alternative. "
     "Return only JSON with action (conditional_quote or hold), item ({sku,grade,price_credits} or null), "
-    "conditions (array of {source_span,kind,operator,value}), assent_span and product_span (each a verbatim span or null). Use the original positive product name or deictic phrase for product_span. Copy a meaningful name fragment; do not substitute a full listing title or invent a SKU in the inquiry. "
+    "info_items, conditions (array of {source_span,kind,operator,value}), assent_span and product_span (each a verbatim span or null). Use the original positive product name or deictic phrase for product_span even when no item matches. Copy a meaningful name fragment; do not substitute a full listing title or invent a SKU in the inquiry. "
     "Copy literal source spans and preserve every requirement, including uncertain or unsupported conditions. "
+    "Requests to SHOW name, grade, expiry or price are information requests, not additional unsupported payment conditions. "
+    "Do not turn background preferences or an ordinary request for facts into kind other. "
     "Use current_stock, market_food_expiry, individual_wrap or manufacturer_expiry with eq/true; "
     "remaining_seconds with gte; listing_weight_g and listing_count with eq/gte/lte; "
     "grade with eq/A/B/C; price_credits with eq/lte only for final product price before buyer fees; "
@@ -46,7 +59,8 @@ SYSTEM = (
 
 
 def matches_conditional_request(text):
-    return bool(DOCUMENT.search(text) and REQUEST.search(text) and CONDITIONS.search(text))
+    return bool((DOCUMENT.search(text) and REQUEST.search(text) and CONDITIONS.search(text))
+                or (PURCHASE_SPEECH.search(text) and FACTS_REQUEST.search(text) and ASK_FACTS.search(text)))
 
 
 def _span(text, value):
@@ -65,7 +79,8 @@ def _decision(raw, text, rows, targets):
     if not isinstance(raw, str) or len(raw) > 16000:
         raise ValueError("invalid conditional model response")
     model = json.loads(raw)
-    if not isinstance(model, dict) or set(model) != {"action", "item", "conditions", "assent_span", "product_span"}:
+    required = {"action", "item", "conditions", "assent_span", "product_span"}
+    if not isinstance(model, dict) or set(model) not in (required, required | {"info_items"}):
         raise ValueError("invalid conditional decision")
     action, item, conditions, assent = (model[k] for k in ("action", "item", "conditions", "assent_span"))
     product = model["product_span"]
@@ -75,6 +90,15 @@ def _decision(raw, text, rows, targets):
     if (item is not None and (not isinstance(item, dict) or set(item) != {"sku", "grade", "price_credits"}
                               or _identity(item) not in rows)):
         raise ValueError("unknown conditional item")
+    info = model.get("info_items", [])
+    if not isinstance(info, list) or len(info) > 3:
+        raise ValueError("invalid information references")
+    identities = []
+    for reference in info:
+        if (not isinstance(reference, dict) or set(reference) != {"sku", "grade", "price_credits"}
+                or _identity(reference) not in rows or _identity(reference) in identities):
+            raise ValueError("unknown information reference")
+        identities.append(_identity(reference))
     if action == "conditional_quote" and (item is None or assent is None or not conditions
                                                    or product is None and len(targets) != 1):
         raise ValueError("incomplete conditional decision")
@@ -103,6 +127,7 @@ def _decision(raw, text, rows, targets):
 class ConditionalCheckout:
     def __init__(self, invoke, *, clock=time):
         self.invoke, self.clock = invoke, clock
+        self.last_decision = None
 
     def answer(self, text, model, *, timeout, model_timeout, broker, public_text, target_skus=()):
         deadline = monotonic() + timeout
@@ -145,6 +170,8 @@ class ConditionalCheckout:
                              timeout=min(model_timeout, remaining()) if model_timeout is not None else remaining(),
                              max_tokens=1200)
         decision = _decision(raw, public_text, rows, targets)
+        self.last_decision = {"action": decision["action"], "info_count": len(decision.get("info_items", [])),
+                              "product_inquiry": decision["product_span"] is not None}
         if decision["action"] == "hold" and decision["item"] is None and len(targets) == 1:
             literals = LITERAL_SKU.findall(public_text)
             if len(literals) == 1 and literals[0].upper() in targets:
@@ -155,18 +182,28 @@ class ConditionalCheckout:
                         decision["product_span"] = literals[0]
         if decision["item"] is not None and targets and (len(targets) != 1
                 or decision["item"]["sku"].upper() not in targets):
-            raise ValueError("conditional target mismatch")
+            # Preserve factual references; native independently filters allowed
+            # alternatives. A target mismatch must never authorize payment.
+            decision["action"] = "hold"
+            self.last_decision["target_payment_blocked"] = True
         if not self.clock() < prepared["valid_until"]:
             raise ValueError("conditional preparation expired")
-        if deadline - monotonic() < MIN_EXECUTE_SECONDS:
+        available = deadline - monotonic()
+        if available < 3:
             return {"reply": "확인한 조건으로 발급을 시도할 시간이 부족해 결제서는 발급하지 않았습니다. 다시 요청해 주세요.",
                     "state": "input_required", "data": {"payment_request": NOT_ISSUED.copy()}}
+        if available < MIN_EXECUTE_SECONDS:
+            decision["action"] = "hold"
+            self.last_decision["deadline_payment_blocked"] = True
         private = dict(broker)
         if len(target_skus) == 1:
             private["requested_sku"] = next(iter(target_skus))
         # Native issuer independently verifies coverage, provenance and authority.
-        return self.invoke({"op": "execute", "snapshot": prepared["snapshot"], "text": text,
-                            "decision": decision, "broker": private}, timeout=remaining())
+        args = {"op": "execute", "snapshot": prepared["snapshot"], "text": text,
+                "decision": decision, "broker": private}
+        if available < MIN_EXECUTE_SECONDS:
+            args["budget_seconds"] = min(12, available - 1)
+        return self.invoke(args, timeout=remaining())
 
 
 TOOL = "conditional_checkout"
@@ -215,7 +252,9 @@ def pinned_conditional_tool(official, bundle, root, record, read_input, toolbox)
 
     def invoke(args, *, timeout):
         operation = args.get("op")
-        if operation not in ("prepare", "execute") or timeout < (15 if operation == "execute" else 1):
+        information_only = operation == "execute" and args.get("decision", {}).get("action") == "hold"
+        minimum = 3 if information_only else 15 if operation == "execute" else 1
+        if operation not in ("prepare", "execute") or timeout < minimum:
             raise ValueError("conditional tool cannot fit the remaining budget")
         verify()
         box = toolbox()
