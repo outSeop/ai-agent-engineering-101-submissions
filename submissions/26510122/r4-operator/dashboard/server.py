@@ -13,9 +13,26 @@ from collector import Collector, project
 
 HERE = Path(__file__).resolve().parent
 ALLOWED_HOURS = {1, 6, 24, 72}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
-def make_handler(operator, legacy_runtime):
+def allowed_request(host, origin, fetch_site, allowed_hosts):
+    try:
+        authority = urlparse("//" + host)
+        authority.port  # Reject malformed ports too.
+        if (authority.hostname not in allowed_hosts or authority.username or authority.password
+                or authority.path or authority.query or authority.fragment or fetch_site == "cross-site"):
+            return False
+        if origin:
+            source = urlparse(origin)
+            if source.scheme not in {"http", "https"} or source.netloc.lower() != host.lower():
+                return False
+        return True
+    except ValueError:
+        return False
+
+
+def make_handler(operator, legacy_runtime, remote_hosts=()):
     legacy_path = Path(legacy_runtime) / "flow/operations/server.py"
     sys.path.insert(0, str(legacy_path.parent))
     spec = importlib.util.spec_from_file_location("legacy_dashboard", legacy_path)
@@ -25,17 +42,15 @@ def make_handler(operator, legacy_runtime):
     collector = Collector(operator)
     lock = threading.Lock()
     cache = {"data": None, "at": 0}
+    allowed_hosts = LOCAL_HOSTS | set(remote_hosts)
 
     class Handler(legacy.Handler):
         def do_GET(self):
             route = urlparse(self.path)
             if not (route.path.startswith("/r4") or route.path == "/api/r4/tracking"):
                 return super().do_GET()
-            host = urlparse("//" + self.headers.get("Host", "")).hostname
-            if host not in {"localhost", "127.0.0.1", "::1"} or self.headers.get("Sec-Fetch-Site") == "cross-site":
-                return self.send_error(403)
-            origin = self.headers.get("Origin")
-            if origin and urlparse(origin).netloc != self.headers.get("Host"):
+            if not allowed_request(self.headers.get("Host", ""), self.headers.get("Origin"),
+                                   self.headers.get("Sec-Fetch-Site"), allowed_hosts):
                 return self.send_error(403)
             if route.path == "/api/r4/tracking":
                 try:
@@ -80,8 +95,12 @@ def main():
     parser.add_argument("--operator", type=Path, required=True)
     parser.add_argument("--legacy-runtime", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--allow-host", action="append", default=[], help="Exact proxy hostname allowed for R4 routes; listener remains loopback-only")
     args = parser.parse_args()
-    handler = make_handler(args.operator.resolve(), args.legacy_runtime.resolve())
+    for host in args.allow_host:
+        if not host or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789.-" for c in host.lower()):
+            parser.error("--allow-host must be a hostname, without scheme, port or wildcard")
+    handler = make_handler(args.operator.resolve(), args.legacy_runtime.resolve(), [h.lower() for h in args.allow_host])
     print(f"Local URL: http://localhost:{args.port}/r4", flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), handler).serve_forever()
 

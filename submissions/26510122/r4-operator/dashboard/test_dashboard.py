@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from collector import aggregate, classify, event_id, is_probe, lexical_candidates, project, readonly, safe_text
+from server import LOCAL_HOSTS, allowed_request
 
 
 def tool(**payload):
@@ -16,6 +17,18 @@ def complete(**data):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_proxy_host_must_be_explicit_and_does_not_allow_suffix_spoofing(self):
+        hosts = LOCAL_HOSTS | {"operator.example.ts.net"}
+        self.assertTrue(allowed_request("operator.example.ts.net:8766", None, "none", hosts))
+        self.assertTrue(allowed_request("operator.example.ts.net:8766", "http://operator.example.ts.net:8766", "same-origin", hosts))
+        self.assertFalse(allowed_request("attacker.example", None, None, hosts))
+        self.assertFalse(allowed_request("operator.example.ts.net.evil.example", None, None, hosts))
+        self.assertFalse(allowed_request("operator.example.ts.net:8766", "https://attacker.example", None, hosts))
+        self.assertFalse(allowed_request("operator.example.ts.net:8766", None, "cross-site", hosts))
+        self.assertFalse(allowed_request("attacker@operator.example.ts.net:8766", None, None, hosts))
+        self.assertFalse(allowed_request("[bad", None, None, hosts))
+        self.assertFalse(allowed_request("localhost:invalid", None, None, hosts))
+
     def test_zero_candidates_not_miscounted_as_offer(self):
         facts = classify([tool(validation="verified_public_renderer", selected_count=0, coverage={"complete": True}), complete()])
         self.assertEqual(facts["cause"], "no_candidate")

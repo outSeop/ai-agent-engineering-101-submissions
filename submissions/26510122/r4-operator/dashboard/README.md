@@ -59,7 +59,22 @@ LEGACY=/absolute/path/to/week-08
 전체 API 오류 시 화면은 마지막 성공한 기록과 실패 안내를 유지합니다.
 
 127.0.0.1에만 bind하고 Host·Origin·cross-site 요청을 제한합니다.
-인증 없는 로컬 전용 화면이므로 외부 프록시나 공개 터널에 연결하지 않습니다.
+공개 인터넷에 연결하지 않습니다. 원격 접근이 필요하면 사용자 승인한 tailnet의
+Tailscale Serve 프록시만 사용하고 `--allow-host <정확한 MagicDNS 호스트명>`을
+대시보드 실행 인자에 추가합니다. 와일드카드나 전체 네트워크 bind는 쓰지 않습니다.
+기존 R3 Handler는 원격 호스트를 허용하지 않으므로 원격에서는 R4 화면만 사용합니다.
+
+Windows에 Tailscale이 있고 localhost:8765가 WSL로 전달되는 환경에서:
+
+```powershell
+tailscale serve --bg --http=8766 http://127.0.0.1:8765
+tailscale serve status
+```
+
+CLI가 알려준 `http://<MagicDNS>:8766/r4`에서 봅니다. 같은 tailnet 접속과
+기존 ACL이 필요합니다. HTTP 모드도 Tailscale 전송 경로로 접근하며 Funnel은
+사용하지 않습니다. 이 프록시만 끄려면 `tailscale serve --http=8766 off`를
+사용합니다. 다른 Serve 설정을 지우는 reset은 사용하지 않습니다.
 
 ## 검증
 
