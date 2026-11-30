@@ -1,8 +1,6 @@
-from contextlib import ExitStack, closing
-import json
-from pathlib import Path
-import sys
-from tempfile import TemporaryDirectory
+from contextlib import closing
+import re
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -10,238 +8,235 @@ import httpx
 
 
 def test(run, kit):
-    assert kit.testing
-    assert run({'action':'_test_parent'},kit) == {'status':'parent_verified','sha256':'c15424eacded61da86e9f27303b16a705287cecf81c5254a2da5360db3ee9b48'}
-    parent = sys.modules['_outseop_r4_pinned_forum_v5']
-    shop = parent.shop
-    implementation = parent.render_verified.__globals__
-    state = Path('state/r4-benefits')
-    state.mkdir(parents=True,exist_ok=True)
-    wallet = '0xA123456789abcdef123456789abcdef123456789'
-    base = 1795780289
-    clock = [base]
-    sku, short_sku, appliance_sku = 'F12345678','G12345678','F87654321'
-    units = [
-        {'unit':'fixture-live','sku':sku,'name':'계란 10구','grade':'A','category':'식품 > 계란','expires_at':base+30000,
-         'cert':{'cert':{'unit':'fixture-live','sku':sku,'shop':shop.SHOP}}},
-        {'unit':'fixture-short','sku':short_sku,'name':'두유 190ml','grade':'B','category':'음료 > 두유','expires_at':base+600,'cert':{'cert':{}}},
-        {'unit':'fixture-appliance','sku':appliance_sku,'name':'두유 메이커','grade':'B','category':'가전 > 주방기기','expires_at':base+30000,'cert':{'cert':{}}},
-    ]
+    scope_globals = run.__globals__
+    assert r'\w' not in scope_globals['MORE_INTENT']
+    original_compile = re.compile
+    wrapper = scope_globals['load_wrapper']()
+    assert wrapper.CACHE_LIMIT == 8192
+    assert wrapper.V11[1] == 'd4297f458ea0bcbc98c18a621ded5c834d191323e25f34f3361212dd3f9942ed'
+    assert wrapper.V10[1] == 'bd80f8236c415ffc962b5b651f24232e8e34320a621145954abbbf0bedca073a'
+    assert wrapper.V9[1] == 'b2edc8dba8c214a22074eb1f3db35ce5eb8234f444cf22710f025078b64e48e9'
+    impl = wrapper.optimize_classifier(wrapper.load_verified11())
+    assert isinstance(impl.classify.__globals__['re'], wrapper.ClassifierRegex)
+    v9 = impl.load_owner().load_v9()
+    parent = v9.PARENT
+    now = 1795859705
+    sku = 'F01234567'
+    offer = {'sku': sku, 'name': '두유 200ml 2개입', 'grade': 'A', 'price': 10000, 'category': '식품>음료', 'expiry': now + 14400, 'certificate': True, '_base': 10000, '_unit': 101}
+    egg = dict(offer, sku='F87654321', name='계란 10개입', category='식품>계란', _unit=102)
+    other_soy = dict(offer, sku='F12345678', name='두유 300ml 3개입', _unit=103)
+    regression = dict(offer, name='두유190ml1개입', category='두유', price=8000, _base=8000)
 
-    def row(ident, ts, text, role='buyer', author='구매자', round_number=4):
-        return {'id':ident,'ts':ts,'text':text,'author':author,'role':role,'round':round_number,'thread':None}
+    def row(text, **changes):
+        return dict({'id': 22, 'ts': now - 10, 'round': 4, 'role': 'buyer', 'author': 'synthetic-buyer', 'thread': None, 'text': text}, **changes)
 
-    posts = [row(1,base-22000,'이전 문의'),row(5,base-21900,'이전 문의'),
-             row(10,base-400,'달걀 10구 A등급 C등급 제외 2,000크레딧 이하 유통기한 2시간 이상 인증서 필수 구해요'),
-             row(11,base-399,'계란 10구 구해요'),row(12,base-398,'계란 10구 구해요'),
-             row(13,base-397,'계란 10구 구해요',role='shop'),row(14,base-396,'계란 C등급 구해요'),
-             row(15,base-395,'계란 A등급 제외 구해요'),row(16,base-394,'계란 30구 구해요'),
-             row(17,base-393,'계란 1,999크레딧 이하 구해요'),row(18,base-392,'계란 10구 또는 두유 구해요'),
-             row(19,base-391,'계란 알레르기 있어요 계란 구해요'),row(20,base-390,'계란 구해요 후기'),
-             row(21,base-389,'계란 유통기한 2일 이상 구해요'),row(22,base-388,'계란 구해요',author=shop.SHOP),
-             row(23,base-387,'계란 구해요',round_number=3),row(24,base-386,'계란 10구 x 2 구해요'),
-             row(25,base-385,'계란 10구 구해요 환불 문의'),row(26,base-384,'소이밀크 190ml 구해요'),
-             row(27,base-383,'두유 구해요'),row(28,base-382,'소이밀크 구해요'),
-             row(29,base-381,'계란 총액 2000크레딧 이하 구해요'),row(30,base-380,'계란 말고 구해요')]
-    posts.extend(row(1000+idx*2,base-200+idx,'일반 게시물') for idx in range(120))
-    posts.extend([row(1240,base-79,'달걀 10구 A등급 구해요'),
-                  dict(row(1241,base-78,'계란 10구 구해요'),hidden=True)])
-    sends, scans = [], []
-    switches = {'timeout':False,'break_scan':False,'fresh':None}
+    def kind(text, candidate=offer, **changes):
+        return impl.classify(v9, row(text, **changes), candidate, now)
 
-    class FakeMarket:
-        def __init__(self, kit):
-            assert kit.testing
-            self.kit = SimpleNamespace(name=shop.SHOP,address=lambda role: wallet)
-            self.wallet = wallet
-            self.shop_url = 'https://example.invalid/outseop-r4'
+    compiler = wrapper.new_compiler()
+    scope = wrapper.COMPILER.set(compiler)
+    try:
+        for text in ('두유를 구할 수 있나요500ml', '두유를 구할 수 있어요500ml', '두유를 구매 원해요500ml', '두유 500ml가 필요해요', '두유를 구할 수 있나요7999크레딧 이하. 가격 문의합니다.', '두유를 구매하려고요7999크레딧 이하. 가격 문의합니다.', '두유를 찾고 있어요123. 견적 문의합니다.', '두유를 찾고 싶어요USB. 문의합니다.', '두유를 구매하고 싶어요2x500ml. 가격 문의합니다.', '두유를 구매할 수 있나요500ml2개입', '두유를 구매 가능해요5kg. 가격 문의합니다.', '두유를 구매 원해요ABC. 가격 문의합니다.', '두유를 구할 수 있어요500ml 인증서 필수'):
+            assert kind(text, regression) is None, text
+        for text in ('두유를 구할 수 있나요?', '두유를 구할 수 있어요?', '두유를 구매 원해요.', '두유를 구매하려고 합니다.', '두유를 구매 가능할까요?'):
+            assert kind(text) in ('strict', 'reference'), text
+        assert kind('계란이 필요한 상황이에요. 집에서 쓰기 편한 후보를 보고 싶어요.', egg) == 'reference'
+        preference = '찾는 상품은 두유예요. 아침에 간편하게 쓸 수 있는 후보가 궁금해요.'
+        assert kind(preference) == 'reference'
+        assert kind(preference, egg) is None
+        assert kind('두유가 필요') == 'strict'
+        assert kind('두유를 구할 수 있을까요? 지금 재고와 상품가를 문의합니다.') in ('strict', 'reference')
+        assert kind('두유가 필요해요. A등급 10000크레딧 이하로 가격 문의드립니다.') == 'strict'
+        assert kind('두유가 필요해요. 책 읽을 때 곁들이기 편하면 좋겠어요.') == 'reference'
+        assert kind('찾는 물건은 두유입니다. 소포장 후보를 보고 싶어요') == 'reference'
+        assert kind('두유가 필요해요. C등급 제외') in ('strict', 'reference')
+        assert kind('두유가 필요해요. C등급 제외', dict(offer, grade='C')) is None
+        assert kind('두유 300ml가 필요해요', other_soy) == 'strict'
+        assert kind('두유 3개가 필요해요', other_soy) == 'strict'
+        assert kind('두유 B등급이 필요해요', dict(offer, grade='B')) == 'strict'
+        assert kind('두유가 필요해요? 9999크레딧 이하', dict(offer, price=9999)) == 'strict'
+        assert kind('두유 5시간 이상 남은 두유를 구해요', dict(offer, expiry=now+21600)) == 'strict'
+        assert kind('F01234567만 필요해요?') == 'strict'
+        assert kind('F01234567만 필요해요?', other_soy) is None
+        assert kind('두유가 필요해요. 인증서 필수', dict(offer, certificate=False)) is None
+        for text in ('두유 300ml가 필요해요', '두유 3개가 필요해요', '두유 2x200ml가 필요해요', '두유 B등급이 필요해요', '두유 A등급 제외 필요해요', '두유가 필요해요? 9999크레딧 이하', '두유 5시간 이상 남은 두유를 구해요', '두유 F87654321만 필요해요', '두유 말고 후보를 문의합니다', '두유 2개가 아닌 제품을 찾아주세요', '두유가 불필요해요', '두유 필요없어요', '두유는 필요하지 않아요', '두유 구매하지않음', '두유 구매했어요. 가격 문의합니다', '두유를 샀어요. 가격 문의', '두유가 필요해요. 후기 문의', '두유가 필요해요. 알레르기', '두유가 필요해요. 당뇨 환자용', '두유가 필요해요. 비건 제품', '두유가 필요해요. 아이폰 전용', '두유가 필요해요. 특정 기기와 호환', '두유가 필요해요. 공식 인증이 되어야 해요', '두유가 필요해요. 대안은 사절이에요', '두유가 필요해요. me@example.com', '두유가 필요해요? www.example.com', '두유가 필요해요? 주소 문의', '두유가 필요해요? 환불 문의', '두유가 필요해요? 영수증'):
+            assert kind(text) is None, text
+        assert kind(preference, hidden=True) is None
+        assert kind(preference, round=3) is None
+        assert kind(preference, round='4') is None
+        assert kind(preference, role='shop') is None
+        assert kind(preference, ts=True) is None
+        assert kind(preference, ts=now-21601) is None
+        assert kind(preference, ts=now+1) is None
+        previous = compiler.cache_info()
+        assert previous.misses > 0 and 0 < previous.currsize <= 8192
+        assert kind(preference) == 'reference'
+        current = compiler.cache_info()
+        assert current.hits > previous.hits and current.misses == previous.misses
+        assert current.maxsize == 8192
 
-        def chain(self):
-            return None,0,'fixture',None
+        reference = row(preference)
+        card = 'https://synthetic.invalid/card'
+        synthetic_kit = SimpleNamespace(name=parent.shop.SHOP, market='https://market.ourolabs.ai', shop_url=card, address=lambda role: '0x'+'1'*40, testing=True)
+        market = SimpleNamespace(kit=synthetic_kit, deadline=float('inf'), shop_url=card, _reply_evidence={22: reference})
+        state = impl.CURRENT.set({'market': market})
+        try:
+            with closing(sqlite3.connect(':memory:')) as db, patch.object(parent.time, 'time', return_value=now), patch.object(v9, 'read_policy', return_value=None):
+                with patch.object(parent, 'stock_offers', return_value=[offer.copy()]), patch.object(market, 'window_page', create=True, return_value=[reference]):
+                    output = parent._v11_render_publication(db, market, offer, 22, now, (600, 3600))
+                    assert output.startswith('관련 재고 참고 안내입니다. 요청하신 전체 조건의 충족 여부는 확인되지 않았습니다. 주문 수락, 조건 보장 또는 예약의 의미는 없습니다.')
+                    assert sku in output and '10,000' in output and '시장 인증서 있음' in output and preference not in output
+                observations = (([], reference), ([dict(offer, _unit=104)], reference), ([dict(offer, price=10001)], reference), ([offer.copy()], dict(reference, text='두유가 필요해요. 아이폰 전용')), ([offer.copy()], dict(reference, text='두유를 구할 수 있나요500ml')), ([offer.copy()], dict(reference, hidden=True)), ([offer.copy()], dict(reference, ts=now-21601)))
+                for inventory, live_row in observations:
+                    market._reply_evidence[22] = reference
+                    with patch.object(parent, 'stock_offers', return_value=inventory), patch.object(market, 'window_page', create=True, return_value=[live_row]):
+                        try:
+                            parent._v11_render_publication(db, market, offer, 22, now, (600, 3600))
+                        except ValueError as error:
+                            assert str(error) in ('current offer changed', 'fresh request changed', 'fresh request no longer matches')
+                        else:
+                            raise AssertionError('changed publication evidence passed')
+        finally:
+            impl.CURRENT.reset(state)
+    finally:
+        wrapper.COMPILER.reset(scope)
+        compiler.cache_clear()
+    assert compiler.cache_info().currsize == 0
+    with patch.object(wrapper, 'load_verified11', return_value=SimpleNamespace(classify=impl.classify, run=lambda args, sample_kit: {'status': 'synthetic'})):
+        assert wrapper.run({'action': 'context'}, kit) == {'status': 'synthetic'}
+    assert wrapper.COMPILER.get() is None and re.compile is original_compile
+    test_transport(run)
+    return {'status': 'passed'}
 
-        def inventory(self):
-            return units
 
-        def window_page(self, since, limit, deadline):
-            scans.append((since,limit))
-            if since and limit==100 and switches['break_scan']:
-                raise httpx.ReadTimeout('synthetic scan timeout')
-            if since==1239 and limit==1 and switches['fresh']:
-                return [dict(posts[-2],**switches['fresh'])]
-            return posts[-limit:] if since==0 else [post for post in posts if post['id']>since][:limit]
+def test_transport(run):
+    scope = run.__globals__
+    wrapper = scope['load_wrapper']()
+    impl = wrapper.load_verified11()
+    owner = impl.load_owner()
+    v9 = owner.load_v9()
+    parent = v9.PARENT
+    market_type = parent.Market
+    original_window = market_type.window_page
+    original_attributes = dict(vars(market_type))
+    original_get, original_rpc = market_type.get, market_type.rpc
+    rpc_url = original_rpc.__globals__['RPC']
+    ordinary = SimpleNamespace(name=parent.shop.SHOP, market='https://market.ourolabs.ai', shop_url='https://synthetic.invalid/card', address=lambda role: '0x'+'1'*40, token=lambda role: 'synthetic-shop-token', testing=False)
+    testing = SimpleNamespace(**dict(vars(ordinary), testing=True))
+    url = 'https://market.ourolabs.ai/api/forum'
+    clients, errors, delegate_errors = [], [], []
+    mode = 'success'
 
-        def forum(self, since=0):
-            return self.window_page(since,100,0)
+    class Response:
+        def __init__(self, rows):
+            self.rows = rows
+            self.checked = False
 
-        def post(self, payload):
-            sends.append(payload.copy())
-            if switches['timeout']:
-                raise httpx.ReadTimeout('synthetic publication timeout')
-            public = row(posts[-1]['id']+1,clock[0],payload['text'],'shop',shop.SHOP)
-            public['thread'] = payload.get('thread')
-            posts.append(public)
-            return 200,public['id']
+        def raise_for_status(self):
+            self.checked = True
+            if mode == 'http_error':
+                raise httpx.HTTPStatusError('synthetic failure', request=httpx.Request('GET', url), response=httpx.Response(503))
 
-    def publish(action, thread=None):
-        decision = {'action':action,'sku':sku,'grade':'A'}
-        if thread is not None:
-            decision['thread'] = thread
-        return run({'action':'publish','decision':decision},kit)
+        def json(self):
+            assert self.checked
+            if mode == 'json_error':
+                raise ValueError('synthetic invalid JSON')
+            return self.rows
 
-    with TemporaryDirectory(prefix='forum-v7-',dir=state) as fixture, ExitStack() as stack:
-        path = Path(fixture)/'dispatcher.sqlite'
-        policy = Path(fixture)/'first-purchase-bonus-policy.json'
-        original_open = parent.open_forum
-        stack.enter_context(patch.object(parent,'open_forum',lambda address:original_open(address,path)))
-        stack.enter_context(patch.object(shop,'DB',path))
-        stack.enter_context(patch.object(parent,'Market',FakeMarket))
-        stack.enter_context(patch.object(parent,'time',SimpleNamespace(time=lambda:clock[0])))
-        stack.enter_context(patch.dict(implementation,{'POLICY':policy.relative_to(Path.cwd())}))
-        stack.enter_context(patch.object(shop,'usable_units',lambda inventory,now:inventory))
-        stack.enter_context(patch.object(shop,'price_terms',lambda unit,bps,network:(4000,1000)))
-        stack.enter_context(patch.object(shop,'preferred_sale_price',lambda unit,terms,bps,network,launch:2000))
-        stack.enter_context(patch.object(shop.price_policy,'current',lambda now:False))
-        with closing(original_open(wallet,path)) as db:
-            db.execute(implementation['AWARD_DDL'])
-            db.commit()
+    class Client:
+        def __init__(self, **kwargs):
+            assert kwargs == {'trust_env': False}
+            self.calls = []
+            self.cookies = httpx.Cookies()
+            self.closed = 0
+            clients.append(self)
 
-        legacy = run({'action':'context','preset':'conservative'},kit)
-        assert legacy['status']=='options' and 'source' not in legacy, legacy
-        assert all('spotlight_eligible' not in item and '_base' not in item for item in legacy['items'])
-        assert legacy['request_coverage']['complete'] is True
-        scans.clear()
-        slate = run({'action':'slate_context'},kit)
-        assert set(slate)=={'status','source'} and slate['status']=='options', slate
-        source = slate['source']
-        assert set(source)=={'schema','observed_at','valid_until','spotlight_allowed','own_spotlight_history','items','reply_options'}
-        assert source['schema']=='outseop-r4.forum-candidates.v1'
-        assert type(source['observed_at']) is type(source['valid_until']) is int
-        assert source['observed_at']==base and source['valid_until']==base+90
-        assert set(item['sku'] for item in source['items'])=={sku,appliance_sku}
-        egg = next(item for item in source['items'] if item['sku']==sku)
-        assert egg['certificate'] and egg['spotlight_eligible'] and egg['price']==2000 and '_base' not in egg
-        assert {entry['thread'] for entry in source['reply_options']}=={10,11,12,1240}, source
-        assert len([call for call in scans if call[0] and call[1]==100])<=30
-        switches['break_scan'] = True
-        incomplete = run({'action':'slate_context'},kit)['source']
-        assert incomplete['spotlight_allowed'] and [entry['thread'] for entry in incomplete['reply_options']]==[1240]
-        partial = run({'action':'context'},kit)['request_coverage']
-        assert partial['complete'] is False and base-21600<=partial['since']<=base
-        assert publish('reply',10)['status']=='no_fresh_matching_request'
-        switches['fresh'] = {'text':'계란 10구 A등급 구해요'}
-        assert publish('reply',1240)['status']=='no_fresh_matching_request'
-        assert (1239,1) in scans
-        switches['fresh'] = {'hidden':True}
-        assert publish('reply',1240)['status']=='no_fresh_matching_request'
-        switches['fresh'] = None
-        switches['break_scan'] = False
-        assert publish('reply',18)['status']=='no_fresh_matching_request'
-        assert publish('reply',13)['status']=='no_fresh_matching_request'
-        assert not sends
-        assert run({'action':'publish','decision':{'action':'hold','reason':'fixture'}},kit)['status']=='hold'
+        def get(self, target, *, params, timeout):
+            assert self.closed == 0 and target == url
+            assert set(params) == {'since', 'limit'} and not self.cookies
+            self.calls.append((target, params, timeout))
+            self.cookies.set('synthetic_cookie', 'value')
+            first = {'id': params['since'] + 1, 'ts': 42}
+            rows = [first, dict(first, id=first['id'] + 1)] if mode == 'oversize' else [first]
+            return Response(rows)
 
-        policy_data = {'enabled':True,'id':'fixture','start':base-1,'end':base+850,'lifetime_budget':150}
-        def save_policy():
-            policy.write_text(json.dumps(policy_data),encoding='utf-8')
-            policy.chmod(0o600)
+        def close(self):
+            assert market_type.window_page is original_window
+            self.closed += 1
 
-        save_policy()
-        market = FakeMarket(kit)
-        bonus = '첫 구매 추가 5% 적립'
-        with closing(original_open(wallet,path)) as db:
-            offer = next(item for item in parent.stock_offers(db,market,base) if item['sku']==sku)
-            assert offer['_base']==4000 and offer['price']==2000
-            render = parent.render_verified
-            original = parent.render(implementation['public_offer'](offer),None,market.shop_url,base)
-            assert render(db,market,offer,None,base)==original
-            policy_data['lifetime_budget'] = 50000
-            save_policy()
-            assert bonus in render(db,market,offer,None,base)
-            db.execute('SAVEPOINT incompatible_bonus_alias')
-            db.execute('CREATE TABLE first_purchase_bonus_grant(payer TEXT PRIMARY KEY,amount INTEGER NOT NULL)')
-            assert render(db,market,offer,None,base)==original
-            db.execute('DROP TABLE welcome_award')
-            assert render(db,market,offer,None,base)==original
-            db.execute('ROLLBACK TO incompatible_bonus_alias')
-            db.execute('RELEASE incompatible_bonus_alias')
-            market.kit.name = 'different-shop'
-            assert render(db,market,offer,None,base)==original
-            market.kit.name = shop.SHOP
-            market.wallet = '0x'+'a'*40
-            assert render(db,market,offer,None,base)==original
-            market.wallet = wallet
-            policy.chmod(0o666)
-            assert render(db,market,offer,None,base)==original
-            policy.chmod(0o600)
-            secure = implementation['owned_secure']
-            with patch.dict(implementation,{'owned_secure':lambda info,directory: directory and secure(info,directory)}):
-                assert render(db,market,offer,None,base)==original
-            policy_data['extra'] = True
-            save_policy()
-            assert render(db,market,offer,None,base)==original
-            del policy_data['extra']
-            save_policy()
-            db.execute('SAVEPOINT malformed_award')
-            db.execute('DROP TABLE welcome_award')
-            db.execute('CREATE TABLE welcome_award(payer TEXT PRIMARY KEY,amount INTEGER NOT NULL)')
-            assert render(db,market,offer,None,base)==original
-            db.execute('ROLLBACK TO malformed_award')
-            db.execute('RELEASE malformed_award')
-            db.execute('SAVEPOINT historical_award')
-            db.execute('INSERT INTO welcome_award VALUES (?,?,?,?,?)',('0x'+'b'*40,'older-sale',50,base-86400,'prior-event'))
-            policy_data['lifetime_budget'] = 249
-            save_policy()
-            assert render(db,market,offer,None,base)==original
-            policy_data['lifetime_budget'] = 250
-            save_policy()
-            assert bonus in render(db,market,offer,None,base)
-            db.execute('ROLLBACK TO historical_award')
-            db.execute('RELEASE historical_award')
-        policy_data['lifetime_budget'] = 50000
-        save_policy()
-        first = publish('spotlight')
-        assert first['status']=='posted', first
-        assert bonus in sends[-1]['text'] and '50,000' in sends[-1]['text'] and 'KST' in sends[-1]['text']
-        assert parent.BENEFITS in sends[-1]['text']
+    def exercise_market(args, sample_kit):
+        assert args == {'action': 'context'}
+        assert owner.load_v9() is v9
+        market = market_type(sample_kit)
+        if sample_kit.testing:
+            assert market_type.window_page is original_window
+            assert market.window_page(0, 100, 101.0) == []
+            return {'status': 'synthetic'}
+        installed = market_type.window_page
+        assert installed is not original_window
+        assert owner.load_v9() is v9 and market_type.window_page is installed
+        assert market_type.get is original_get and market_type.rpc is original_rpc
+        try:
+            v9.checked_page(market, 0, 1 if mode == 'oversize' else 100, 103.0)
+        except (httpx.HTTPStatusError, ValueError) as error:
+            errors.append(error)
+            raise
+        assert mode == 'success'
+        assert v9.checked_page(market, 22, 1, 100.5) == [{'id': 23, 'ts': 42}]
+        for deadline in (100.0, 99.0):
+            try:
+                market.window_page(23, 1, deadline)
+            except ValueError as error:
+                assert str(error) == 'forum read budget exhausted'
+            else:
+                raise AssertionError('exhausted deadline allowed a request')
+        assert market.get('/api/inventory', auth=True) == {'synthetic': True}
+        assert market.rpc('eth_blockNumber') == '0x9'
+        return {'status': 'synthetic'}
 
-        rates = parent.PRESETS['aggressive']
-        with closing(original_open(wallet,path)) as db, patch.object(
-                shop, 'preferred_sale_price',
-                lambda unit, terms, bps, network, launch: 2100 if unit['sku'] == sku else 2000):
-            prior, = db.execute('SELECT created,fingerprint FROM forum_publication WHERE thread IS NULL')
-            assert prior['created'] == base
-            assert prior['fingerprint'] == parent.offer_fingerprint(offer, None)
-            for elapsed, allowed in ((599, False), (601, True), (1800, True)):
-                now = prior['created'] + elapsed
-                _, offers, replies, spotlight = parent.available_options(db, FakeMarket(kit), now, rates)
-                assert spotlight is allowed, elapsed
-                offers_by_sku = {candidate['sku']: candidate for candidate in offers}
-                repriced = offers_by_sku[sku]
-                assert repriced['price'] == 2100
-                assert parent.offer_fingerprint(repriced, None) != prior['fingerprint']
-                assert not parent.spotlight_eligible(db, repriced, now, rates), elapsed
-                assert parent.spotlight_eligible(db, offers_by_sku[appliance_sku], now, rates), elapsed
-                items = implementation['option_items'](db, offers, replies, spotlight, now, rates, True)
-                eligible = {item['sku'] for item in items if item['spotlight_eligible']}
-                assert eligible == ({appliance_sku} if allowed else set()), (elapsed, eligible)
-        assert len(sends) == 1
+    def delegate(args, sample_kit):
+        try:
+            return exercise_market(args, sample_kit)
+        except Exception as error:
+            delegate_errors.append(error)
+            raise
 
-        clock[0] += 331
-        refreshed = run({'action':'slate_context'},kit)['source']
-        assert refreshed['own_spotlight_history']==[{'grade':'A','category':None,'at':base}], refreshed
-        assert refreshed['spotlight_allowed'] is False
-        assert not next(item for item in refreshed['items'] if item['sku']==sku)['spotlight_eligible']
-        assert publish('reply',10)['status']=='posted'
-        clock[0] += 331
-        assert publish('reply',10)['status']=='no_fresh_matching_request'
-        clock[0] += 331
-        assert publish('reply',11)['status']=='posted'
-        assert bonus not in sends[-1]['text']
-        clock[0] += 331
-        switches['timeout'] = True
-        assert publish('reply',12)['status']=='unknown'
-        assert len(sends)==4
-        clock[0] += 35
-        assert run({'action':'reconcile'},kit)['status']=='unknown'
-        assert publish('reply',12)['status']=='unresolved_publish'
-        assert len(sends)==4
+    def legacy_get(target, **kwargs):
+        if target == url:
+            assert kwargs == {'params': {'since': 0, 'limit': 100}, 'timeout': 1.0, 'trust_env': False}
+            return Response([])
+        assert target == ordinary.market + '/api/inventory'
+        assert kwargs['headers'] == {'authorization': 'Bearer synthetic-shop-token'}
+        assert kwargs['params'] is None and kwargs['trust_env'] is False and 0 < kwargs['timeout'] <= 4
+        return Response({'synthetic': True})
+
+    def legacy_post(target, **kwargs):
+        assert target == rpc_url
+        assert kwargs['json'] == {'jsonrpc': '2.0', 'id': 1, 'method': 'eth_blockNumber', 'params': ()}
+        assert kwargs['trust_env'] is False and 0 < kwargs['timeout'] <= 4
+        return Response({'result': '0x9'})
+
+    def expect_success(sample_kit):
+        result = run({'action': 'context'}, sample_kit)
+        if delegate_errors:
+            raise delegate_errors[-1]
+        assert result == {'status': 'synthetic'}, result
+
+    with patch.dict(scope, {'OWNER': wrapper, 'monotonic': lambda: 100.0}), patch.object(v9, 'monotonic', return_value=100.0), patch.object(wrapper, 'load_verified11', return_value=impl), patch.object(impl, 'OWNER', owner), patch.object(owner, 'run', side_effect=delegate), patch.object(httpx, 'Client', Client), patch.object(httpx, 'get', side_effect=legacy_get) as get, patch.object(httpx, 'post', side_effect=legacy_post) as post:
+        expect_success(testing)
+        assert not clients and get.call_count == 1 and post.call_count == 0
+        for count in (1, 2):
+            expect_success(ordinary)
+            assert len(clients) == count
+            assert clients[-1].calls == [(url, {'since': 0, 'limit': 100}, 1.25), (url, {'since': 22, 'limit': 1}, 0.5)]
+            assert clients[-1].closed == 1 and dict(vars(market_type)) == original_attributes
+        assert clients[0] is not clients[1]
+        assert get.call_count == 3 and post.call_count == 2
+        for count, mode, expected_type, message in ((3, 'http_error', httpx.HTTPStatusError, 'synthetic failure'), (4, 'json_error', ValueError, 'synthetic invalid JSON'), (5, 'oversize', ValueError, 'invalid forum page')):
+            assert run({'action': 'context'}, ordinary) == {'status': 'hold'}
+            assert len(errors) == count - 2 and delegate_errors[-1] is errors[-1], delegate_errors
+            assert type(errors[-1]) is expected_type and str(errors[-1]) == message
+            assert len(clients) == count and len(clients[-1].calls) == 1
+            assert clients[-1].closed == 1 and dict(vars(market_type)) == original_attributes
+        assert len(errors) == 3 and get.call_count == 3 and post.call_count == 2
+    assert scope['WINDOW_TRANSPORT'].get() is None and wrapper.COMPILER.get() is None

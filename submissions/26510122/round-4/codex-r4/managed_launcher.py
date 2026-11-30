@@ -29,11 +29,12 @@ def verify_kit(operator):
             raise RuntimeError("official kit integrity mismatch: " + name)
 
 
-def install(official, *, enable_stock=False, stock_lines=10, native_factory=None, public_options=None, catalogue_options=None,forum_operator=None):
+def install(official, *, enable_stock=False, stock_lines=10, native_factory=None, public_options=None, catalogue_options=None,forum_operator=None,catalogue_managed=None):
     from managed_runtime import managed_classes
     if catalogue_options is not None:
         import broker_public_catalogue_host_candidate as catalogue_broker
-        import managed_runtime_public_catalogue_host_candidate as catalogue_managed
+        if catalogue_managed is None:
+            import managed_runtime_public_catalogue_host_candidate as catalogue_managed
         catalogue_managed.Broker = catalogue_broker.Broker
         toolbox, mind, app = catalogue_managed.managed_classes(
             official,enable_stock=enable_stock,stock_lines=stock_lines,**catalogue_options)
@@ -190,6 +191,54 @@ def load_catalogue_options(operator,root,official,*,check):
     return managed_options(operator,freeze,official,pins,check=check)
 
 
+
+COLD_STOCK_OVERLAY_SHA = "838d774d87cbb7f6800345dd5f75debee47a2707def7cb9e2c1e19474c9baf67"
+
+
+def load_cold_stock_overlay(operator, root, official):
+    from types import ModuleType
+
+    folder = operator / "deploy/main_cold_stock_admission_v1"
+    raw = protected_native(folder / "MANIFEST.json")
+    if hashlib.sha256(raw).hexdigest() != COLD_STOCK_OVERLAY_SHA:
+        raise RuntimeError("cold stock overlay manifest changed")
+    manifest = json.loads(raw)
+    if (manifest.get("schema") != "r4-main-cold-stock-admission.v1"
+            or set(manifest["files"]) != {"managed_catalogue_runtime.py", "stock_liquidity_admission.py"}):
+        raise RuntimeError("invalid cold stock overlay manifest")
+
+    def load_source(name):
+        path = folder / (name + ".py")
+        source = protected_native(path)
+        if hashlib.sha256(source).hexdigest() != manifest["files"][path.name]:
+            raise RuntimeError("cold stock overlay source changed")
+        module = ModuleType(name)
+        module.__file__ = str(path)
+        exec(compile(source, str(path), "exec"), module.__dict__)
+        return module
+
+    # Validate exact source and compile the reviewed bytes, never a cached pyc.
+    if "stock_liquidity_admission" in sys.modules:
+        raise RuntimeError("cold stock verifier already imported")
+    sys.modules["stock_liquidity_admission"] = load_source("stock_liquidity_admission")
+    managed = load_source("managed_catalogue_runtime")
+
+    def forum_validator(box, tool):
+        path = root / "tools/forum_marketing"
+        if Path(box.root) != root or Path(tool["dir"]) != path or tool.get("version") != 15:
+            return False
+        files = {name: protected_native(path / name) for name in manifest["forum15"]}
+        observed = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        if observed != manifest["forum15"]:
+            return False
+        permission = official.forge_runner.parse_permission(files["permission.yml"].decode())["permission"]
+        return permission == tool["perm"] == {
+            "network": ["market.ourolabs.ai", "127.0.0.1"], "write": ["state/r4-benefits"],
+            "identity": ["shop"], "pay_limit": 0, "timeout": 150,
+        }
+
+    return managed, forum_validator
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["check", "run"])
@@ -231,11 +280,15 @@ def main():
     public_enabled=args.enable_public_product_reply or public_env=="1"
     catalogue_enabled=args.enable_public_catalogue or catalogue_env=="1"
     catalogue_options=load_catalogue_options(operator,root,official,check=args.action=="check") if catalogue_enabled else None
+    catalogue_managed = None
+    if catalogue_enabled and args.enable_procurement:
+        catalogue_managed, forum_validator = load_cold_stock_overlay(operator, root, official)
+        catalogue_options = dict(catalogue_options, forum_validator=forum_validator)
     public_options=load_public_options(operator,root,official,check=args.action=="check") if public_enabled and not catalogue_enabled else None
     native=load_native_factory(operator,root) if native_enabled and not public_enabled and not catalogue_enabled else None
     install(official,enable_stock=args.enable_procurement,stock_lines=args.procurement_lines,
             native_factory=native,public_options=public_options,catalogue_options=catalogue_options,
-            forum_operator=operator if forum_env=='1' else None)
+            forum_operator=operator if forum_env=='1' else None,catalogue_managed=catalogue_managed)
     if args.action == "check":
         # Loading and checking provenance does not construct a signer or join.
         toolbox = official.Toolbox(root, {"tokens": {}, "addresses": {}})

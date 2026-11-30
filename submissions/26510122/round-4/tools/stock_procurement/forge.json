@@ -1,11 +1,11 @@
 {
  "tool": "stock_procurement",
- "version": 8,
- "forged_at": 1795559220,
+ "version": 11,
+ "forged_at": 1796014500,
  "kit": "v5.1",
  "sha256": {
-  "permission.yml": "d5e7753ad44bfb73963ebac29bed9018c1c30bed43ee3c05870eb590a2f9367e",
-  "logic.py": "675bdaa2942f7bdf3d119d10c6e1176f790ae0bacbb22a32cf77ae82de0628c6",
-  "test.py": "7a7901e9ccecdbd2640ec1db56d420c1ff42dc5adfee15e57321bd2edb8bb9a3"
+  "permission.yml": "82f359eaa3b20b38b6401d6949a54c8f12136e59e80cbc553451ff0460c111d8",
+  "logic.py": "29132c933e3df938836102e161f21c8c2a2dafab78482fc733b91452cafc0a2a",
+  "test.py": "f729492ad29200af6f829f107aea6651d0ac7605ebbf47b89c6a036aba905780"
  }
 }
