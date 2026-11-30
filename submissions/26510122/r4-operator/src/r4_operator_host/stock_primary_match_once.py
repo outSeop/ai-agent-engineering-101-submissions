@@ -14,7 +14,7 @@ from time import monotonic
 TOOL = "stock_primary_matches"
 NATIVE_FILES = {"logic.py", "test.py", "permission.yml", "forge.json"}
 JOB_SECONDS = 25
-PERMISSIONS = {"write": ["state/r4-demand"], "timeout": 5}
+PERMISSIONS = {"write": ["state/r4-demand"], "pay_limit": 0, "timeout": 5}
 
 
 def protected_package_read(path):
@@ -51,7 +51,14 @@ def run_existing_demand(path, operator, manifest_sha):
         sys.argv = previous
 
 
-def native_matcher(operator, folder, pins, sdk, read, no_wallet):
+class MatcherNoWallet:
+    def grant(self, tool, permission, timeout):
+        if tool != TOOL or permission != PERMISSIONS or timeout != 5:
+            raise ValueError("unexpected stock matcher authority")
+        return None
+
+
+def native_matcher(operator, folder, pins, sdk, read):
     root = operator.parent / "round-4"
     if set(pins) != NATIVE_FILES:
         raise ValueError("invalid matcher pins")
@@ -68,7 +75,7 @@ def native_matcher(operator, folder, pins, sdk, read, no_wallet):
 
     verify()
     context = {"name":"outseop-r4", "market":"https://market.ourolabs.ai", "tokens":{}, "addresses":{},
-               "signer":no_wallet()}
+               "signer":MatcherNoWallet()}
     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
         box = sdk.Toolbox(root, context)
 
@@ -111,11 +118,11 @@ def main():
         receipt = {"status":"budget_skipped", "model_calls":0}
     else:
         try:
-            from customer_demand_factory import NoWallet, _official, _read
+            from customer_demand_factory import _official, _read
             from decisions import DecisionsClient
             from stock_primary_match_host import refresh_stock_primary_matches
 
-            tool = native_matcher(op, base / TOOL, manifest["native_files"], _official(op), _read, NoWallet)
+            tool = native_matcher(op, base / TOOL, manifest["native_files"], _official(op), _read)
             client = DecisionsClient()
 
             def evaluate(evidence, questions, *, timeout):

@@ -96,8 +96,8 @@ class ConditionalCheckoutTests(unittest.TestCase):
         prior = root / "tools/.deprecated/conditional_checkout@2"
         blobs = {"logic.py": b"logic", "test.py": b"test", "permission.yml": b"permissions"}
         hashes = {name: sha256(data).hexdigest() for name, data in blobs.items()}
-        blobs["forge.json"] = json.dumps({"tool":"conditional_checkout", "version":3, "sha256":hashes}).encode()
-        record = {"tool":"conditional_checkout", "version":3, "directory":"conditional_checkout",
+        blobs["forge.json"] = json.dumps({"tool":"conditional_checkout", "version":4, "sha256":hashes}).encode()
+        record = {"tool":"conditional_checkout", "version":4, "directory":"conditional_checkout",
                   "files":{name:sha256(data).hexdigest() for name,data in blobs.items()}}
         dep = {name: b"prior" for name in blobs}
         source = {active / name: content for name, content in blobs.items()}
@@ -109,7 +109,7 @@ class ConditionalCheckoutTests(unittest.TestCase):
                 calls.append((self, name, mode, args, d))
                 return {"ok":True, "result":{"reply":"정상 응답"}}
 
-        config = {"version":3, "permission":dict(SIGN_ONLY)}
+        config = {"version":4, "permission":dict(SIGN_ONLY)}
         official = SimpleNamespace(Toolbox=Toolbox, forge_runner=SimpleNamespace(parse_permission=lambda _: config))
         box = Toolbox()
         box.root = root
