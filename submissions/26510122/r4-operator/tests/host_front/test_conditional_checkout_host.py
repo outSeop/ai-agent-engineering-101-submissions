@@ -9,7 +9,7 @@ from conditional_checkout_host import ConditionalCheckout, matches_conditional_r
 
 
 class ConditionalCheckoutTests(unittest.TestCase):
-    def exercise(self, decision, *, expect_execute, timeout=20, inquiry="원두 200g이고 7560원이면 결제서 부탁합니다.", targets=()):
+    def exercise(self, decision, *, expect_execute, timeout=20, inquiry="원두 200g이고 7560원이면 결제서 부탁합니다.", targets=(), expected_decision=None, multiple_rows=False):
         private = {"right": "fixture-private-right", "commit": "fixture-commit"}
         item = {"sku": "G00000001", "grade": "B", "price_credits": 7560}
         calls = []
@@ -17,9 +17,12 @@ class ConditionalCheckoutTests(unittest.TestCase):
         def native(args, *, timeout):
             calls.append(args)
             if args["op"] == "prepare":
+                rows = [item | {"name": "원두 200g", "kind": "food", "expires_at": 100,
+                                "min_price_credits": 6000, "food_expiry_verified": True}]
+                if multiple_rows:
+                    rows.append(rows[0] | {"grade": "C"})
                 return {"status": "prepared", "snapshot": "f" * 64, "observed_at": 1, "valid_until": 100,
-                        "rows": [item | {"name": "원두 200g", "kind": "food", "expires_at": 100,
-                                         "min_price_credits": 6000, "food_expiry_verified": True}],
+                        "rows": rows,
                         "payment_request": {"status": "not_issued"}}
             return {"reply": "도구 응답", "state": "input_required"}
 
@@ -35,7 +38,9 @@ class ConditionalCheckoutTests(unittest.TestCase):
         if expect_execute:
             self.assertEqual(run()["reply"], "도구 응답")
             self.assertEqual(calls[-1], {"op": "execute", "snapshot": "f" * 64, "text": inquiry,
-                                         "decision": decision, "broker": (private | {"requested_sku": targets[0]}) if targets else private})
+                                         "decision": expected_decision or decision,
+                                         "broker": (private | {"requested_sku": targets[0]})
+                                         if len(targets) == 1 else private})
         elif timeout < 15:
             self.assertEqual(run()["data"]["payment_request"], {"status": "not_issued"})
             self.assertEqual([call["op"] for call in calls], ["prepare"])
@@ -82,6 +87,26 @@ class ConditionalCheckoutTests(unittest.TestCase):
         self.assertTrue(matches_conditional_request("소비기한을 확인할 때까지 결제서 발급하지 마세요."))
         self.assertTrue(matches_conditional_request("원두 200g이고 7560원이면 결제서 부탁합니다."))
         self.assertFalse(matches_conditional_request("원두 200g 가격만 안내해 주세요."))
+
+    def test_hold_without_item_enriches_only_an_unambiguous_current_literal_sku(self):
+        sku = "G00000001"
+        request = "개별 포장이 확인되면 결제서 부탁합니다."
+        hold = {"action":"hold", "item":None, "assent_span":"결제서 부탁합니다", "product_span":None,
+                "conditions":[{"source_span":"개별 포장","kind":"individual_wrap","operator":"eq","value":True}]}
+        self.exercise(hold, expect_execute=True, inquiry=f"{sku} {request}", targets=(sku,),
+                      expected_decision=hold | {"item":{"sku":sku, "grade":"B", "price_credits":7560},
+                                                "product_span":sku})
+        for inquiry, targets, multiple_rows in (
+            (f"{sku} {request}", (sku,), True),
+            (f"{sku} {request}", (), False),
+            (f"G00000002 {request}", ("G00000002",), False),
+            (f"{sku} G00000002 {request}", (sku, "G00000002"), False),
+            (f"그거 {request}", (sku,), False),
+        ):
+            self.exercise(hold, expect_execute=True, inquiry=inquiry, targets=targets,
+                          multiple_rows=multiple_rows)
+        self.exercise(hold | {"action":"conditional_quote","product_span":sku},
+                      expect_execute=False, inquiry=f"{sku} {request}", targets=(sku,))
 
     def test_expiry_accepts_native_fractional_timestamp_without_rewriting_it(self):
         for expiry in (1797596971.0, 1797596971.125, None, float("nan"), float("inf"), True, 0, 253402300800):

@@ -15,6 +15,7 @@ CONDITIONS = re.compile(
 )
 SHA256 = re.compile(r"[a-f0-9]{64}")
 SKU = re.compile(r"[FG][a-fA-F0-9]{8}")
+LITERAL_SKU = re.compile(r"(?<![A-Za-z0-9])[FG][a-fA-F0-9]{8}(?![A-Za-z0-9])")
 TRUE_CONDITIONS = {"current_stock", "market_food_expiry", "individual_wrap", "manufacturer_expiry"}
 NUMERIC_CONDITIONS = {
     "remaining_seconds": {"gte"},
@@ -38,7 +39,7 @@ SYSTEM = (
     "A current request to issue a checkout only after named conditions are verified is conditional assent "
     "to issue when those conditions are proven; refusing to pay before verification is not an outright veto. "
     "Choose hold for outright refusal to issue, deferral to a later request, quotation, ambiguity, absent assent, "
-    "or requirements unsupported by the available evidence. food_expiry_verified supports market food expiry "
+    "or requirements unsupported by the available evidence. Include the verified item on hold when its identity is known. food_expiry_verified supports market food expiry "
     "only; it is not proof of manufacturer labeling. "
     "The issuer independently verifies all requirements. Never infer assent or write a checkout document."
 )
@@ -144,6 +145,14 @@ class ConditionalCheckout:
                              timeout=min(model_timeout, remaining()) if model_timeout is not None else remaining(),
                              max_tokens=1200)
         decision = _decision(raw, public_text, rows, targets)
+        if decision["action"] == "hold" and decision["item"] is None and len(targets) == 1:
+            literals = LITERAL_SKU.findall(public_text)
+            if len(literals) == 1 and literals[0].upper() in targets:
+                matching = [row for row in source if row["sku"].upper() in targets]
+                if len(matching) == 1:
+                    decision["item"] = {key: matching[0][key] for key in ("sku", "grade", "price_credits")}
+                    if decision["product_span"] is None:
+                        decision["product_span"] = literals[0]
         if decision["item"] is not None and targets and (len(targets) != 1
                 or decision["item"]["sku"].upper() not in targets):
             raise ValueError("conditional target mismatch")
