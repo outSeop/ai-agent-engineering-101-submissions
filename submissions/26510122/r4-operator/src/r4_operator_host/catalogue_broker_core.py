@@ -183,6 +183,9 @@ COMMERCIAL_CONTEXT = (
     "outseop-r4는 단골이 다시 찾는 동네 가게다. 고객이 요청한 용도에 맞는 실제 재고를 우선 고른다. "
     "가격 문의와 흥정에 짧고 명확하게 답하고, 고객이 이해할 수 있도록 등급과 적용 가능한 혜택을 설명한다. "
     "현재 재고, 가격, 혜택과 처리 결과는 해당 요청에서 확인된 도구 결과를 따른다. "
+    "verified_context의 service_recovery가 있으면 권리코드에 연결된 재방문 할인이다. "
+    "다음 구매에서 원 도구가 원가 하한·대기할인·마일리지를 함께 계산하며 실제 적용액은 발급 결과를 안내한다. "
+    "service_recovery_held이면 이전 서명 결제에 묶인 혜택이므로 다른 결제에 다시 적용된다고 약속하지 않는다. "
     "고객이 받은 결제·보증 약속을 지키고 확인된 문제를 신속히 검토한다."
 )
 
@@ -529,14 +532,22 @@ class Broker:
                         "현재 조건부 결제 처리 결과를 확인하지 못했습니다. 기존 결제서가 있다면 다시 발급을 요청하기 전에 확인해 주세요."
                     ))
 
-        single_inquiry = getattr(catalogue, "single_inquiry", None) if public_fast_path and not memory and mask(text) == text else None
+        # A bare account proof does not turn a stock-only question into a
+        # purchase. Keep that proof out of inference; the recovery tool validates
+        # it before attaching any entitlement. Payment and benefit commands
+        # retain the original protected path.
+        right_only_lookup = (getattr(self, "recovery_lane", None) is not None and "right" in scoped
+                             and not ({"wait", "offer", "payment", "fee", "ambiguous"} & scoped.keys())
+                             and not REFUND.search(text) and not consents(text, scoped, prices)
+                             and core.parse(text)[0] not in {"balance", "wait", "paid", "cancel", "profile"})
+        single_inquiry = getattr(catalogue, "single_inquiry", None) if (public_fast_path or right_only_lookup) and not memory and (mask(text) == text or right_only_lookup) else None
         if single_inquiry is not None:
             try:
                 self.model_used = False
                 remaining = expires - monotonic()
                 if remaining <= 0:
                     raise CatalogueError("flow_deadline")
-                result = single_inquiry.answer(text, self.model, timeout=remaining)
+                result = single_inquiry.answer(mask(text) if right_only_lookup else text, self.model, timeout=remaining)
                 self.model_used = bool(getattr(self.model, "calls", result["model_calls"]))
                 phases.update(result["timings"])
                 facts = [{"sku": row["sku"], "grade": row["grade"], "preferred_price": row["price_credits"]}
@@ -550,6 +561,7 @@ class Broker:
                     saved = bool(remember(facts if exact_target else []))
                 event("model", {"action": "select_public_candidates", "provider": result["provider"],
                                 "Model_calls": 1, "coverage_complete": False,
+                                "product_inquiry": result["selection"].get("product_inquiry") is True,
                                 "groups": [{"category_id": group["category_id"], "status": group["status"],
                                             "selected_skus": [item["sku"] for item in group["selected"]],
                                             "unverified_condition_count": len(group["unverified_conditions"])

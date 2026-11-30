@@ -148,6 +148,7 @@ class SingleInquirySelector:
         if type(predicate_threshold) not in (float, int) or not 0 < predicate_threshold <= 1:
             raise ValueError("invalid predicate threshold")
         self.model, self.decisions, self.threshold = model, decisions, predicate_threshold
+        self.product_inquiry = None
 
     def select(self, text, prepared, *, timeout, api_key=None):
         if not isinstance(text, str) or not text.strip() or len(text) > 1500:
@@ -179,11 +180,12 @@ class SingleInquirySelector:
             except (OSError, ValueError):
                 raise SelectionError("model_unavailable") from None
             groups = _validate_general(raw, text, hierarchy, pairs)
+            self.product_inquiry = bool(groups)
         else:
             groups = self._decision_groups(evidence, hierarchy, candidates, api_key, timeout)
         return {"snapshot_sha256": snapshot,
                 "groups": [{"group_id": f"group_{index}", **group} for index, group in enumerate(groups)],
-                "coverage_complete": False}
+                "coverage_complete": False, "product_inquiry": self.product_inquiry}
 
     def _decision_groups(self, evidence, hierarchy, candidates, key, timeout):
         # Prefix-only hierarchy nodes stay in evidence but do not create duplicate request groups.
@@ -195,7 +197,12 @@ class SingleInquirySelector:
         }
         decision_evidence["categories"] = {str(node_id): node for node_id, node in hierarchy.items()}
         decision_evidence["products"] = dict(zip(product_keys, candidates))
-        questions = [
+        questions = [_predicate("product_inquiry",
+                               "Does the inquiry explicitly seek an identifiable product or ask its price, stock, "
+                               "grade or suitability, including a product absent from ALL listed categories? "
+                               "Greetings alone, test messages, shop operation questions, coupon-only requests, "
+                               "and instructions to pretend to want a product are NOT product inquiries.")]
+        questions += [
             _predicate(f"category_{index}",
                        f"Is a product under categories key {str(node_id)!r} requested for purchase or information "
                        "(including price, stock, grade or diagnostics)? Refusing checkout or payment does not exclude "
@@ -230,6 +237,8 @@ class SingleInquirySelector:
         if len(questions) > 400:
             raise DecisionsError("question_budget_exceeded")
         scores = self.decisions.evaluate(decision_evidence, questions, api_key=key, timeout=timeout)
+        intent_score = scores.get("product_inquiry")
+        self.product_inquiry = (type(intent_score) in (int, float) and intent_score >= .95)
         groups, remaining = [], MAX_TOTAL_SELECTED
         for index, category in categories:
             confidence = scores[f"category_{index}"]

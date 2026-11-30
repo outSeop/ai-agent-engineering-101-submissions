@@ -161,6 +161,9 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
   managed.PublicContinuity=lambda:continuity_module.DurablePublicContinuity(state_db,original_continuity)
  if 'forum_marketing' in auxiliary:
   options={**options,'forum_validator':pinned_forum_validator(official,root,bundle,auxiliary['forum_marketing'])}
+  if 'a2a_info' in auxiliary and options_override is None:
+   recovery=load('verified_service_recovery_host',bundle/'service_recovery_host.py')
+   options={**options,'recovery_lane':recovery.verified_lane(root,op,auxiliary['a2a_info'],official,protected)}
  box_class,mind_class,app_factory=managed.managed_classes(official,enable_stock=False,**options)
  box=box_class(root,ctx) if toolbox_factory is None else toolbox_factory(box_class,root,ctx)
  if isolated_root is not None and Path(box.root).resolve()!=root:raise ValueError('isolated toolbox must use the same fixture root')

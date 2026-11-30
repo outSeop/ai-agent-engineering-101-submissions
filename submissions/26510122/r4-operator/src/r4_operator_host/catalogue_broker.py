@@ -19,8 +19,13 @@ class CatalogueView:
         return result
 
 class Delivery:
-    def __init__(self,view,remember):self.view=view;self.remember=remember;self.memory_saved=False;self.memory_attempted=False
+    def __init__(self,view,remember,recovery=None):self.view=view;self.remember=remember;self.memory_saved=False;self.memory_attempted=False;self.recovery=recovery
+    def observe(self,ref,role,payload):
+        if self.recovery is not None:self.recovery.observe(ref,role,payload)
     def apply(self,answer):
+        out=self.catalogue_apply(answer)
+        return self.recovery.apply(out) if self.recovery is not None else out
+    def catalogue_apply(self,answer):
         terminal=self.view.terminal if self.view else None
         # Do not attach a successful tool's metadata to an unrelated error reply.
         if not terminal or not isinstance(answer,dict) or answer.get('reply')!=terminal.get('reply'):return answer
@@ -39,17 +44,20 @@ class Delivery:
 class TraceView:
     def __init__(self,original,delivery):self.original=original;self.delivery=delivery
     def add(self,ref,role,payload,review=None):
+        self.delivery.observe(ref,role,payload)
         if role=='customer_received':payload=self.delivery.apply(payload)
         return self.original.add(ref,role,payload,review)
 
 class Broker(_base.Broker):
     def __init__(self,*args,**kwargs):
+        self.recovery_lane=kwargs.pop('recovery_lane',None)
         _base.SEMANTIC_INSTRUCTION=SEMANTIC_INSTRUCTION
         super().__init__(*args,**kwargs)
     def handle(self,text,*,transport_id=None,claimed_from=None,remembered=None,remember=None):
         original_catalogue=self.catalogue;original_trace=self.trace
         view=CatalogueView(original_catalogue) if original_catalogue is not None else None
-        delivery=Delivery(view,remember)
+        recovery=self.recovery_lane.delivery(self.execute,_base.evidence(text),transport_id) if self.recovery_lane is not None else None
+        delivery=Delivery(view,remember,recovery)
         self.catalogue=view
         if original_trace is not None:self.trace=TraceView(original_trace,delivery)
         try:

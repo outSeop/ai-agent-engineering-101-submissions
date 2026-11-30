@@ -59,6 +59,28 @@ class Decisions:
 
 
 class InquirySelectorTests(unittest.TestCase):
+    def test_absent_product_intent_survives_no_matching_owned_category_in_same_batch(self):
+        class AbsentProduct:
+            def __init__(self): self.calls = 0
+            def evaluate(self, evidence, questions, **kwargs):
+                self.calls += 1
+                return {q["name"]: (.99 if q["name"] == "product_inquiry" else
+                                    "contradicted" if q["type"] == "choice" else 0.0) for q in questions}
+        service = AbsentProduct()
+        result = SingleInquirySelector(decisions=service).select("합성 운동화 있나요?", prepared(), timeout=3, api_key="synthetic")
+        self.assertEqual(result["groups"], [])
+        self.assertTrue(result["product_inquiry"])
+        self.assertEqual(service.calls, 1)
+
+    def test_unverified_intent_or_greeting_cannot_authorize_recovery(self):
+        for confidence in (None, 0, .8, .949):
+            class Greeting:
+                def evaluate(self, evidence, questions, **kwargs):
+                    return {q["name"]: (confidence if q["name"] == "product_inquiry" else
+                                        "contradicted" if q["type"] == "choice" else 0.0) for q in questions}
+            result = SingleInquirySelector(decisions=Greeting()).select("안녕하세요", prepared(), timeout=3, api_key="synthetic")
+            self.assertFalse(result["product_inquiry"])
+
     def test_general_model_one_call_all_public_rows_and_unknowns(self):
         model = General()
         original = prepared()
@@ -93,8 +115,8 @@ class InquirySelectorTests(unittest.TestCase):
         result = SingleInquirySelector(decisions=service).select(TEXT, prepared(), timeout=2, api_key="fixture-only")
         self.assertEqual(len(service.calls), 1)
         _, questions, _, _ = service.calls[0]
-        self.assertEqual(len(questions), 6)
-        self.assertEqual([q["type"] for q in questions], ["predicate"] * 4 + ["choice"] * 2)
+        self.assertEqual(len(questions), 7)
+        self.assertEqual([q["type"] for q in questions], ["predicate"] * 5 + ["choice"] * 2)
         self.assertEqual([g["status"] for g in result["groups"]], ["candidates", "unverified"])
         self.assertEqual([g["unverified_conditions"] for g in result["groups"]], [None, None])
         self.assertFalse(result["coverage_complete"])
@@ -208,7 +230,7 @@ class InquirySelectorTests(unittest.TestCase):
         service = Capture()
         SingleInquirySelector(decisions=service).select(TEXT, catalogue, timeout=3)
         self.assertEqual(service.calls, 1)
-        self.assertEqual(len(service.questions), 286)
+        self.assertEqual(len(service.questions), 287)
         products = service.evidence["products"]
         self.assertEqual(len(products), 142)
         questions = {q["name"]: q["instructions"] for q in service.questions}
@@ -243,7 +265,7 @@ class InquirySelectorTests(unittest.TestCase):
         payload = json.loads(service.payload)
         self.assertLessEqual(len(service.payload), MAX_BYTES)
         self.assertEqual(len(payload["input"][0]["content"][0]["data"]["products"]), 142)
-        self.assertEqual(len(payload["questions"]), 334)
+        self.assertEqual(len(payload["questions"]), 335)
 
     def test_timeout_is_not_retried_or_replaced(self):
         hits = []

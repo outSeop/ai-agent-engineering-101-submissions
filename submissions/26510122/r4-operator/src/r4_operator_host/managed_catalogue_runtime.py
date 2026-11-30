@@ -66,7 +66,7 @@ class RequestAuthority:
 
 def managed_classes(official, *, enable_stock=False, stock_lines=10, native_customer_context_factory=None,
                     public_response_factory=None, public_phase_report=None, bounded_customer_model=False,
-                    catalogue_source_factory=None, forum_validator=None):
+                    catalogue_source_factory=None, forum_validator=None, recovery_lane=None):
     """Inject an in-process Python capability. No request arg is trusted as origin."""
     request_scope = ContextVar("r4_a2a_scope", default=None)
     permit = ContextVar("r4_a2a_permit", default=None)
@@ -192,6 +192,8 @@ def managed_classes(official, *, enable_stock=False, stock_lines=10, native_cust
                 options["public_response_adapter"]=public_response_factory(execute)
             if public_phase_report is not None:
                 options["phase_report"]=public_phase_report
+            if recovery_lane is not None:
+                options["recovery_lane"]=recovery_lane
             request = Broker(execute, self.decision_model, trace, **options)
             try:
                 task_id, context_id = args.get("task_id"), args.get("context_id")

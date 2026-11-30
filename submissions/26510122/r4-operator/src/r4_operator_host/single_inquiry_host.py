@@ -75,7 +75,7 @@ class ScopedSingleInquiry:
         provider = self.provider or provider_config(self.provider_path)
         # Capacity fallback is decided before either inference starts. It never
         # adds a second provider call or silently drops inventory rows.
-        question_count = 2 * len(prepared['rows']) + len({row[3] for row in prepared['rows'] if row[3] is not None})
+        question_count = 2 * len(prepared['rows']) + len({row[3] for row in prepared['rows'] if row[3] is not None}) + 1
         if provider == 'decisions' and question_count > 400:
             provider = 'classroom'
         remaining = min(30, timeout - (monotonic() - started) - 5)
