@@ -135,7 +135,7 @@ class RecoveryLane:
 def verified_lane(root, operator, record, official, read_protected):
     root, operator = Path(root), Path(operator)
     folder = root / "tools/a2a_info"
-    if (record.get("tool") != "a2a_info" or record.get("version") != 14
+    if (record.get("tool") != "a2a_info" or record.get("version") != 15
             or set(record.get("files", {})) != {"logic.py", "test.py", "permission.yml", "forge.json"}
             or folder.resolve(strict=True) != folder):
         raise ValueError("unexpected recovery native record")
@@ -143,7 +143,7 @@ def verified_lane(root, operator, record, official, read_protected):
     if any(sha256(raw).hexdigest() != record["files"][name] for name, raw in assets.items()):
         raise ValueError("recovery dispatcher differs from pinned forge")
     forge = json.loads(assets["forge.json"])
-    if (forge.get("tool") != "a2a_info" or forge.get("version") != 14
+    if (forge.get("tool") != "a2a_info" or forge.get("version") != 15
             or forge.get("sha256") != {name: record["files"][name] for name in assets if name != "forge.json"}):
         raise ValueError("recovery forge manifest differs")
     permission = official.forge_runner.parse_permission(assets["permission.yml"].decode())["permission"]
