@@ -39,7 +39,7 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def conditional_witness(answer, text, now):
+def conditional_witness(answer, text, now, *, decision=None):
     """Accept only fresh evidence returned by the pinned native invocation.
 
     This digest identifies the public receipt, not the native private snapshot
@@ -57,17 +57,21 @@ def conditional_witness(answer, text, now):
         return None
     status, sku = evidence.get("status"), evidence.get("sku")
     if status == "not_owned":
-        literals = {s.upper() for s in re.findall(r"(?<![A-Za-z0-9])[FG][a-fA-F0-9]{8}(?![A-Za-z0-9])", text)}
-        if not isinstance(sku, str) or literals != {sku.upper()}:
+        target = decision.get("target", {}) if isinstance(decision, dict) else {}
+        if (not isinstance(sku, str) or target.get("kind") != "exact_sku"
+                or not isinstance(target.get("sku"), str) or sku.upper() != target["sku"].upper()):
             return None
     elif status == "no_candidate":
         span = evidence.get("product_span")
-        if sku is not None or not isinstance(span, str) or not span.strip() or span not in text:
+        target = decision.get("target", {}) if isinstance(decision, dict) else {}
+        if (sku is not None or not isinstance(span, str) or not span.strip() or span not in text
+                or target.get("kind") != "product" or target.get("label") != span
+                or decision.get("inventory_match") != "no_candidate"):
             return None
     else:
         return None
     return {"action": "conditional_inventory_information", "validation": "verified_native_absence",
-            "source": "pinned_conditional_checkout6", "snapshot": sha256(canonical(evidence)).hexdigest(),
+            "source": "pinned_conditional_checkout8", "snapshot": sha256(canonical(evidence)).hexdigest(),
             "receipt": evidence, "selected_count": 0,
             "coverage": {"complete": True, "omitted": 0}}
 
@@ -93,7 +97,7 @@ class RecoveryLane:
         public = signing.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
         if public != policy["verify_key"]:
             return None
-        if witness.get("source") == "pinned_conditional_checkout6":
+        if witness.get("source") == "pinned_conditional_checkout8":
             context = witness["receipt"]
             if sha256(canonical(context)).hexdigest() != witness["snapshot"]:
                 return None
@@ -178,7 +182,7 @@ class RecoveryDelivery:
             valid_source = ((payload.get("action") == "single_inquiry" and payload.get("validation") == "verified_public_renderer")
                             or (payload.get("action") == "conditional_inventory_information"
                                 and payload.get("validation") == "verified_native_absence"
-                                and payload.get("source") == "pinned_conditional_checkout6"))
+                                and payload.get("source") == "pinned_conditional_checkout8"))
             if (valid_source
                     and type(payload.get("selected_count")) is int and payload["selected_count"] == 0
                     and isinstance(coverage, dict) and coverage.get("complete") is True and coverage.get("omitted") == 0

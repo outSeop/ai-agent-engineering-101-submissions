@@ -57,6 +57,14 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(facts["cause"], "offered")
         self.assertIn("conditional_checkout_hold", facts["validations"])
 
+    def test_model_classified_nonproduct_turn_is_not_a_checkout_hold(self):
+        rows = [{"role":"model", "payload":{"action":"conditional_product_selection", "product_inquiry":False}},
+                tool(validation="conditional_checkout_hold"), complete()]
+        self.assertEqual(classify(rows)["cause"], "plain_text")
+
+    def test_failed_tool_execution_is_not_an_unclassified_stockout(self):
+        self.assertEqual(classify([tool(validation="tool_unavailable"), complete()])["cause"], "response_error")
+
     def test_signed_checkout_is_not_a_settlement(self):
         facts = classify([tool(validation="signed_checkout"), complete()])
         request = {"at": 20, **facts}

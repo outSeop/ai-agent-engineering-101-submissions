@@ -63,8 +63,14 @@ def classify(rows):
     data = final.get("payload", {}).get("data", {}) if final else {}
     data = data if isinstance(data, dict) else {}
     checkout = "signed_checkout" in labels | channels or "checkout_jwt" in data
+    intents = [r.get("payload", {}).get("product_inquiry") for r in rows
+               if r.get("role") == "model" and r.get("payload", {}).get("action") == "conditional_product_selection"]
     if checkout:
         cause = "checkout"
+    elif intents and intents[-1] is False:
+        cause = "plain_text"
+    elif "tool_unavailable" in labels:
+        cause = "response_error"
     elif final and final.get("payload", {}).get("state") in {"failed", "canceled"}:
         cause = "response_error"
     elif inventory_status == "not_owned":

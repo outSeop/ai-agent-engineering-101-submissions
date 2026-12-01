@@ -506,50 +506,51 @@ class Broker:
                 and not ({"payment", "fee", "offer"} & scoped.keys())
                 and not REFUND.search(text)
                 and core.parse(text)[0] not in {"balance", "wait", "paid", "cancel", "profile"}):
-            from conditional_checkout_host import matches_conditional_request
-            if matches_conditional_request(mask(text)):
-                try:
-                    answer = conditional.answer(
-                        text, self.model, timeout=expires-monotonic(), model_timeout=self.model_seconds,
-                        public_text=mask(text), target_skus=explicit_skus or (
-                            {prior_memory["sku"]} if prior_memory else set()),
-                        broker={key: scoped[key] for key in ("right", "wait", "observation", "commit") if key in scoped},
-                    )
-                    if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
-                        raise ValueError("invalid conditional tool response")
-                    self.model_used = bool(getattr(self.model, "calls", False))
-                    data = answer.get("data")
-                    signed = isinstance(data, dict) and isinstance(data.get("checkout_jwt"), str) and bool(data["checkout_jwt"])
-                    result_kind = "signed_checkout" if signed else "conditional_checkout_hold"
-                    event("tool", {"action": "conditional_checkout", "validation": result_kind,
-                                   "customer_channel": "signed_checkout" if signed else "customer_text"})
-                    summary = getattr(conditional, "last_decision", None) or {}
-                    event("model", {"action": "conditional_product_selection", "Model_calls": 1,
-                                    "product_inquiry": summary.get("product_inquiry") is True,
-                                    "selection_action": summary.get("action"),
-                                    "info_count": summary.get("info_count", 0)})
-                    if not signed and isinstance(data, dict):
-                        from service_recovery_host import conditional_witness
-                        witness = conditional_witness(answer, mask(text), time())
-                        inventory_evidence = answer.get("inventory_evidence", data.get("inventory_evidence"))
-                        facts = answer.get("verified_facts", data.get("verified_facts", []))
-                        fact_count = len(facts) if isinstance(facts, list) else int(isinstance(facts, dict) and bool(facts))
-                        if inventory_evidence or fact_count:
-                            answer["state"] = "input_required"
-                        information = witness or {"action": "conditional_inventory_information",
-                              "validation": "verified_native_information" if fact_count else "no_verified_information",
-                              "selected_count": fact_count}
-                        information["info_count"] = fact_count
-                        information["inventory_status"] = inventory_evidence.get("status") if isinstance(inventory_evidence, dict) else None
-                        event("tool", information)
-                    return deliver(answer)
-                except Exception:
-                    self.model_used = bool(getattr(self.model, "calls", False))
-                    result_kind = "conditional_checkout_unavailable"
-                    event("tool", {"action": "conditional_checkout", "validation": "tool_unavailable"})
-                    return deliver(core.respond(
-                        "현재 조건부 결제 처리 결과를 확인하지 못했습니다. 기존 결제서가 있다면 다시 발급을 요청하기 전에 확인해 주세요."
-                    ))
+            # Language interpretation happens once in the model, without a keyword router.
+            try:
+                answer = conditional.answer(
+                    text, self.model, timeout=expires-monotonic(), model_timeout=self.model_seconds,
+                    public_text=mask(text), target_skus=explicit_skus or (
+                        {prior_memory["sku"]} if prior_memory else set()),
+                    broker={key: scoped[key] for key in ("right", "wait", "observation", "commit") if key in scoped},
+                )
+                if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
+                    raise ValueError("invalid conditional tool response")
+                self.model_used = bool(getattr(self.model, "calls", False))
+                data = answer.get("data")
+                signed = isinstance(data, dict) and isinstance(data.get("checkout_jwt"), str) and bool(data["checkout_jwt"])
+                result_kind = "signed_checkout" if signed else "conditional_checkout_hold"
+                event("tool", {"action": "conditional_checkout", "validation": result_kind,
+                               "customer_channel": "signed_checkout" if signed else "customer_text"})
+                summary = getattr(conditional, "last_decision", None) or {}
+                event("model", {"action": "conditional_product_selection", "Model_calls": 1,
+                                "product_inquiry": summary.get("product_inquiry") is True,
+                                "selection_action": summary.get("action"),
+                                "info_count": summary.get("info_count", 0)})
+                if not signed and isinstance(data, dict):
+                    from service_recovery_host import conditional_witness
+                    witness = conditional_witness(answer, mask(text), time(), decision=summary)
+                    inventory_evidence = answer.get("inventory_evidence", data.get("inventory_evidence"))
+                    facts = answer.get("verified_facts", data.get("verified_facts", []))
+                    fact_count = len(facts) if isinstance(facts, list) else int(isinstance(facts, dict) and bool(facts))
+                    if inventory_evidence or fact_count:
+                        answer["state"] = "input_required"
+                    information = witness or {"action": "conditional_inventory_information",
+                          "validation": "verified_native_information" if fact_count else "no_verified_information",
+                          "selected_count": fact_count}
+                    information["info_count"] = fact_count
+                    information["inventory_status"] = inventory_evidence.get("status") if isinstance(inventory_evidence, dict) else None
+                    event("tool", information)
+                return deliver(answer)
+            except Exception as error:
+                self.model_used = bool(getattr(self.model, "calls", False))
+                result_kind = "conditional_checkout_unavailable"
+                event("tool", {"action": "conditional_checkout", "validation": "tool_unavailable",
+                                   "failure_stage": getattr(conditional, "last_stage", "unknown"),
+                                   "error_type": type(error).__name__})
+                return deliver(core.respond(
+                    "현재 조건부 결제 처리 결과를 확인하지 못했습니다. 기존 결제서가 있다면 다시 발급을 요청하기 전에 확인해 주세요."
+                ))
 
         # A bare account proof does not turn a stock-only question into a
         # purchase. Keep that proof out of inference; the recovery tool validates

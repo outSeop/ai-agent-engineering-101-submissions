@@ -123,7 +123,7 @@ class RecoveryHostTests(unittest.TestCase):
         evidence = {"status": "not_owned", "sku": "G00000002", "snapshot": "a" * 64,
                     "observed_at": 990, "valid_until": 1100, "complete": True}
         answer = self.answer() | {"inventory_evidence": evidence}
-        witness = conditional_witness(answer, "G00000002 재고 확인 후 결제서 부탁합니다", self.now)
+        witness = conditional_witness(answer, "G00000002 재고 확인 후 결제서 부탁합니다", self.now, decision={"target":{"kind":"exact_sku","sku":"G00000002"}})
         self.assertIsNotNone(witness)
         delivery = self.lane.delivery(self.native, {})
         delivery.observe("conditional-trace", "model", {"action": "conditional_product_selection", "product_inquiry": True})
@@ -144,7 +144,7 @@ class RecoveryHostTests(unittest.TestCase):
     def test_native_no_candidate_is_not_definite_stockout(self):
         evidence = {"status": "no_candidate", "sku": None, "product_span": "공예 도구",
                     "snapshot": "a" * 64, "observed_at": 990, "valid_until": 1100, "complete": True}
-        self.assertIsNotNone(conditional_witness({"inventory_evidence": evidence}, "공예 도구 찾아요", self.now))
+        self.assertIsNotNone(conditional_witness({"inventory_evidence": evidence}, "공예 도구 찾아요", self.now, decision={"target":{"kind":"product","label":"공예 도구"},"inventory_match":"no_candidate"}))
         self.assertIsNone(conditional_witness({"inventory_evidence": evidence}, "과자 찾아요", self.now))
 
 
