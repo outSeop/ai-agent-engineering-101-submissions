@@ -33,6 +33,8 @@ class EvidenceTests(unittest.TestCase):
         facts = classify([tool(validation="verified_public_renderer", selected_count=0, coverage={"complete": True}), complete()])
         self.assertEqual(facts["cause"], "no_candidate")
         self.assertEqual(facts["selected_count"], 0)
+        self.assertEqual(facts["outcome"], "no_candidate")
+        self.assertEqual(facts["inventory_match"], "no_candidate")
 
     def test_incomplete_search_is_not_stockout(self):
         facts = classify([tool(validation="verified_public_renderer", selected_count=0, coverage={"complete": False}), complete()])
@@ -65,6 +67,63 @@ class EvidenceTests(unittest.TestCase):
     def test_failed_tool_execution_is_not_an_unclassified_stockout(self):
         self.assertEqual(classify([tool(validation="tool_unavailable"), complete()])["cause"], "response_error")
 
+    def test_model_timeout_before_selection_preserves_legacy_response_counts(self):
+        facts = classify([
+            {"role": "customer", "at": 1},
+            tool(action="conditional_checkout", validation="tool_unavailable",
+                 failure_stage="model", error_type="TimeoutError"),
+            dict(complete(), at=34.01),
+        ])
+        self.assertEqual(facts["cause"], "response_error")
+        self.assertEqual(facts["outcome"], "model_timeout")
+        self.assertEqual(facts["failure_stage"], "model")
+        self.assertEqual(facts["error_type"], "TimeoutError")
+        self.assertEqual(facts["inventory_match"], "unknown")
+        self.assertIsNone(facts["selected_count"])
+        self.assertFalse(facts["coverage_complete"])
+        self.assertFalse(facts["checkout"])
+        self.assertTrue(facts["replied"])
+        self.assertEqual(facts["latency_seconds"], 33.01)
+
+    def test_failure_stage_distinguishes_invalid_model_output_and_native_errors(self):
+        for stage, error, outcome in [
+            ("model", "JSONDecodeError", "model_invalid_response"),
+            ("decision_validation", "JSONDecodeError", "model_invalid_response"),
+            ("decision_validation", "ValueError", "model_invalid_response"),
+            ("model", "HTTPStatusError", "model_failed"),
+            ("prepare", "TimeoutExpired", "inventory_prepare_failed"),
+            ("authority", "ValueError", "decision_authority_failed"),
+            ("execute", "TimeoutError", "native_tool_failed"),
+            ("complete", "ValueError", "native_tool_failed"),
+        ]:
+            with self.subTest(stage=stage, error=error):
+                facts = classify([tool(validation="tool_unavailable", failure_stage=stage, error_type=error), complete()])
+                self.assertEqual((facts["outcome"], facts["failure_stage"], facts["error_type"]), (outcome, stage, error))
+                self.assertEqual(facts["inventory_match"], "unknown")
+
+    def test_unrecognized_failure_fields_are_not_exposed_to_api(self):
+        facts = classify([tool(validation="tool_unavailable", failure_stage={"private": "value"},
+                               error_type="arbitrary private error text"), complete()])
+        self.assertEqual(facts["outcome"], "response_error")
+        self.assertIsNone(facts["failure_stage"])
+        self.assertIsNone(facts["error_type"])
+
+    def test_mixed_legacy_and_detailed_counts_preserve_pending_and_stockout(self):
+        timeout = classify([tool(validation="tool_unavailable", failure_stage="model", error_type="ReadTimeout"), complete()])
+        no_candidate = classify([tool(validation="verified_public_renderer", selected_count=0, coverage={"complete": True}), complete()])
+        pending = classify([{"role": "customer", "at": 1}])
+        offer = classify([tool(validation="verified_public_renderer", selected_count=1), complete()])
+        generic = classify([tool(validation="tool_unavailable"), complete()])
+        self.assertEqual((pending["outcome"], pending["inventory_match"]), ("in_progress", "unknown"))
+        self.assertFalse(pending["replied"])
+        self.assertEqual(offer["inventory_match"], "offer_verified")
+        del generic["outcome"]  # Historic snapshot without the additive outcome field.
+        result = aggregate([{"at": 1, **facts} for facts in (timeout, no_candidate, pending, offer, generic)], [], 0, 60)
+        self.assertEqual(result["causes"], {"response_error": 2, "no_candidate": 1, "in_progress": 1, "offered": 1})
+        self.assertEqual(result["outcomes"], {"model_timeout": 1, "response_error": 1, "no_candidate": 1,
+                                             "in_progress": 1, "offered": 1})
+        self.assertEqual((result["requests"], result["replied"], result["offered"]), (5, 4, 1))
+
     def test_signed_checkout_is_not_a_settlement(self):
         facts = classify([tool(validation="signed_checkout"), complete()])
         request = {"at": 20, **facts}
@@ -76,6 +135,8 @@ class EvidenceTests(unittest.TestCase):
     def test_recovered_model_error_does_not_override_verified_offer(self):
         facts = classify([{"role": "model_error"}, tool(validation="verified_public_renderer", selected_count=1), complete()])
         self.assertEqual(facts["cause"], "offered")
+        self.assertEqual(facts["outcome"], "offered")
+        self.assertIsNone(facts["failure_stage"])
 
     def test_probe_exclusion_uses_verified_ref_not_customer_wording(self):
         self.assertTrue(is_probe("registered-probe", {"registered-probe"}, set()))
@@ -89,6 +150,7 @@ class EvidenceTests(unittest.TestCase):
                     "finance_at": None, "intents": [], "source_status": []}
         value = project(snapshot, 24)
         self.assertIsNone(value["current"]["requests"])
+        self.assertIsNone(value["current"]["outcomes"])
         self.assertIsNone(value["current"]["settled"])
         self.assertIsNone(value["previous"]["ledger_margin"])
         self.assertEqual(value["series"], [])

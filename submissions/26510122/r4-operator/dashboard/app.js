@@ -7,6 +7,25 @@ const timestamp = (value) => typeof value === 'number' ? value * 1000 : Date.par
 const date = (value) => Number.isFinite(timestamp(value)) ? dates.format(new Date(timestamp(value))) : '미기록';
 const ago = (value) => { const n = Math.max(0, Date.now()/1000 - timestamp(value)/1000); return !value || !Number.isFinite(n) ? '시각 미기록' : n < 60 ? '방금 갱신' : n < 3600 ? `${Math.floor(n/60)}분 전 갱신` : `${Math.floor(n/3600)}시간 전 갱신`; };
 const causes = {exact_not_owned:['요청 SKU 미보유','warning'],owned_unavailable:['보유·판매 불가','warning'],no_candidate:['재고 후보 없음','warning'],conditions_held:['조건 확인 보류','warning'],offered:['상품 제안','good'],checkout:['결제서 전달','blue'],response_error:['응답 실패','warning'],lookup_unverified:['조회 검증 불가','warning'],in_progress:['응답 진행 중',''],plain_text:['일반 문구 응답',''],unclassified:['추가 분류 필요','']};
+Object.assign(causes, {
+  model_timeout:['모델 응답 시간 초과','warning'],
+  model_invalid_response:['모델 응답 검증 실패','warning'],
+  model_failed:['모델 호출 실패','warning'],
+  native_tool_failed:['실행 도구 실패','warning'],
+  inventory_prepare_failed:['재고 준비 실패','warning'],
+  decision_authority_failed:['실행 권한 확인 실패','warning'],
+});
+const failureStages = {
+  not_started:'처리 시작 전', prepare:'재고 준비', model:'모델 호출',
+  decision_validation:'모델 결정 검증', authority:'실행 권한 확인',
+  execute:'도구 실행', complete:'도구 결과 확인',
+};
+const inventoryMatches = {
+  unknown:'재고 일치 여부 미확인', no_candidate:'재고 후보 없음 확인',
+  exact_not_owned:'요청 SKU 미보유 확인', owned_unavailable:'보유·판매 불가 확인',
+  offer_verified:'상품 후보 확인',
+};
+const requestOutcome = (r) => r.outcome ?? r.cause;
 const conditionNames = {price_max:'최대 가격',quantity:'수량',grade:'등급',expiry:'유통기한',other:'기타 조건'};
 const stateNames = {reserved:'예약',no_purchase:'구매 없음',sending:'전송 중',unknown:'전송 불확실',paid:'지급',accepted:'접수',arrived:'입고'};
 let state = null;
@@ -58,13 +77,13 @@ function renderChart() {
 }
 
 function renderCauses() {
-  const entries=Object.entries(state.current.causes || {}).sort((a,b)=>b[1]-a[1]);
+  const entries=Object.entries(state.current.outcomes ?? state.current.causes ?? {}).sort((a,b)=>b[1]-a[1]);
   replace('causes', entries.length ? entries.map(([key,count])=>{
     const [label,kind]=causes[key] || [key,''];
     const row=node('div','cause-line'), track=node('div','cause-track'), fill=node('div',`cause-fill ${kind}`);
     fill.style.width=`${percentage(count,state.current.requests)}%`;track.append(fill);
     row.append(node('span','',label),track,node('b','',number(count)));return row;
-  }) : [node('div','empty', state.current.causes == null ? '문의 추적 소스를 읽지 못했어요.' : '선택한 기간에 실제 문의가 없어요.')]);
+  }) : [node('div','empty', (state.current.outcomes ?? state.current.causes) == null ? '문의 추적 소스를 읽지 못했어요.' : '선택한 기간에 실제 문의가 없어요.')]);
 }
 
 function renderFunnel() {
@@ -109,7 +128,13 @@ function renderQuality() {
 
 function filteredRequests() {
   const query=$('search').value.trim().toLocaleLowerCase(),cause=$('cause-filter').value;
-  return state.requests.filter(r=>(cause==='all' || (cause==='unparsed' ? !r.demand_recorded : r.cause===cause)) && (!query || r.items.some(i=>i.term.toLocaleLowerCase().includes(query))));
+  return state.requests.filter(r=>{
+    const statusMatches = cause==='all' ||
+      (cause==='unparsed' && !r.demand_recorded) ||
+      (cause==='response_error' && r.cause===cause) ||
+      requestOutcome(r)===cause;
+    return statusMatches && (!query || r.items.some(i=>i.term.toLocaleLowerCase().includes(query)));
+  });
 }
 function renderRequests() {
   if(!state)return;
@@ -120,7 +145,7 @@ function renderRequests() {
     const tr=node('tr');
     const time=node('td','',date(r.at));
     const names=node('td','',r.items.length ? r.items.map(i=>i.term).join(' · ') : '수요 해석 미기록');
-    const status=node('td'),[label,kind]=causes[r.cause] || ['미분류',''];status.append(tag(label,kind));
+    const status=node('td'),[label,kind]=causes[requestOutcome(r)] || ['미분류',''];status.append(tag(label,kind));
     if(r.cause==='offered' && r.validations.includes('conditional_checkout_hold'))status.append(node('br'),tag('결제 조건 미확정','warning'));
     if(r.recovery){status.append(node('br'),tag(r.settlement_link==='recovery_code_settled'?'할인 사용 정산':'재방문 할인 발급',r.settlement_link==='recovery_code_settled'?'good':'blue'));}
     const count=r.items.reduce((n,i)=>n+i.current_candidates.length,0);
@@ -161,13 +186,29 @@ function renderDemand(){
 function detail(r){
   $('detail-title').textContent=r.items.map(i=>i.term).join(' · ') || '수요 해석 미기록';
   const nodes=[node('p','detail-meta',`${date(r.at)} KST · 문의 ${r.id} · 응답 ${r.latency_seconds==null?'미확인':r.latency_seconds.toFixed(1)+'초'}`)];
-  const [label,kind]=causes[r.cause]||['미분류',''];nodes.push(tag(label,kind));
+  const [label,kind]=causes[requestOutcome(r)]||['미분류',''];nodes.push(tag(label,kind));
   if(r.cause==='offered' && r.validations.includes('conditional_checkout_hold'))nodes.push(node('p','','상품 사실은 안내했지만 구매 대상이나 결제 조건은 아직 확정되지 않아 결제서는 발급하지 않았습니다.'));
   nodes.push(node('h3','','문의 당시 확인된 근거'));
   const box=node('div','detail-box');
   const explanations={exact_not_owned:'전체 보유 재고에서 요청한 SKU가 없는 것을 확인했습니다. 허용한 경우에만 실제 대안을 안내하며, 발급된 회복할인은 별도 장부로 확인합니다.',owned_unavailable:'보유 기록은 있으나 예약·기한·가격 조건 등으로 현재 판매 가능한 단위를 확인하지 못했습니다. 미보유 할인 사유로 사용하지 않습니다.',no_candidate:'당시 공개 재고 조회가 전체 범위를 확인했고, 선택된 상품은 0개였습니다. 조건을 모두 충족하는 상품이 시장 전체에 없다는 뜻은 아닙니다.',conditions_held:'조건부 구매 요청 또는 가격·등급·유통기한 등 확인 때문에 결제서 발급이 보류됐습니다. 이 상태만으로 품절을 단정할 수 없습니다.',offered:'실제 공개 재고에서 1개 이상의 상품 후보를 골라 안내했습니다. 실제 결제·정산은 별도 장부 증거가 필요합니다.',checkout:'서명된 결제서가 전달된 기록이 있습니다. 송금·정산 완료와는 별도 단계입니다.',response_error:'모델 오류 또는 실패 응답 기록이 있습니다. 재고 부족과는 구분됩니다.',lookup_unverified:'재고 조회 결과를 검증하지 못했습니다. 품절로 집계하지 않습니다.',in_progress:'아직 고객 응답 전달 기록이 없습니다. 처리 진행 또는 로그 지연 여부를 확인해야 합니다.',unclassified:'현재 로그의 최종 상태만으로 원인을 확정할 수 없습니다.'};
   explanations.plain_text='일반 텍스트로 응답했고, 검증된 상품 후보를 골라 전달한 기록은 확인되지 않습니다. 응답이 왔다는 사실과 실제 상품 제안을 구분합니다.';
-  box.append(node('p','',explanations[r.cause]||'추가 확인 필요'),node('p','detail-note',`검증 레이블: ${r.validations.join(', ') || '미기록'} · 선택 ${r.selected_count==null?'미기록':r.selected_count+'개'} · 전체 범위 확인 ${r.coverage_complete?'예':'미확인'}`));nodes.push(box);
+  Object.assign(explanations, {
+    model_timeout:'상품 선택을 마치기 전에 모델 응답 제한 시간을 넘겼습니다.',
+    model_invalid_response:'모델 응답이 상품 선택에 필요한 형식이나 검증 기준을 충족하지 못했습니다.',
+    model_failed:'상품 선택에 필요한 모델 응답을 받지 못했습니다.',
+    native_tool_failed:'모델 판단 이후 도구 실행이나 결과 확인에 실패했습니다.',
+    inventory_prepare_failed:'모델 판단에 필요한 재고 자료를 준비하지 못했습니다.',
+    decision_authority_failed:'모델 판단을 실행하는 데 필요한 권한을 확인하지 못했습니다.',
+  });
+  box.append(node('p','',explanations[requestOutcome(r)]||'추가 확인 필요'));
+  if(r.cause==='response_error' && r.inventory_match){
+    const evidence=[inventoryMatches[r.inventory_match], failureStages[r.failure_stage], r.error_type].filter(Boolean);
+    box.append(node('p','detail-note',evidence.join(' · ')));
+  }
+  const selection=r.selected_count==null?'상품 선택 기록 없음':`상품 선택 ${r.selected_count}개`;
+  const coverage=r.coverage_complete?' · 전체 범위 확인':r.cause==='response_error'?'':' · 전체 범위 미확인';
+  box.append(node('p','detail-note',`${selection}${coverage} · 검증 레이블 ${r.validations.join(', ') || '미기록'}`));
+  nodes.push(box);
   nodes.push(node('h3','','기록된 조건'));
   if(r.constraints.length){const c=node('div','detail-box');r.constraints.forEach(x=>c.append(node('p','',`${conditionNames[x.kind]||x.kind}: ${x.value}`)));nodes.push(c);}else nodes.push(node('p','detail-note',r.demand_recorded?'조건이 기록되지 않았습니다. 조건이 없다는 확정은 아닙니다.':'아직 수요 해석이 기록되지 않아 조건을 대조할 수 없습니다.'));
   nodes.push(node('h3','','현재 재고와 매입 연결 후보'));

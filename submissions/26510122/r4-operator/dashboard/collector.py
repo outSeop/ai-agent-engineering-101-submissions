@@ -47,6 +47,46 @@ def readonly(path):
         db.close()
 
 
+
+FAILURE_STAGES = {"not_started", "prepare", "model", "decision_validation", "authority", "execute", "complete"}
+TIMEOUT_TYPES = {"TimeoutError", "TimeoutExpired", "ReadTimeout", "ConnectTimeout", "WriteTimeout", "PoolTimeout"}
+ERROR_TYPES = TIMEOUT_TYPES | {
+    "JSONDecodeError", "ValueError", "TypeError", "KeyError", "RuntimeError",
+    "HTTPError", "HTTPStatusError", "CalledProcessError", "OSError",
+    "ConnectionError", "ConnectError", "RemoteProtocolError", "BrokenPipeError",
+}
+
+
+def failure_details(rows):
+    # The trace records exception classes and stages. Publish only recognized
+    # values, independently of messages, customer input, or provider responses.
+    for row in reversed(rows):
+        payload = row.get("payload", {})
+        role = row.get("role")
+        if role != "model_error" and not (role == "tool" and payload.get("validation") == "tool_unavailable"):
+            continue
+        stage, error = payload.get("failure_stage"), payload.get("error_type")
+        if not isinstance(stage, str) or stage not in FAILURE_STAGES:
+            stage = "model" if role == "model_error" else None
+        error = error if isinstance(error, str) and error in ERROR_TYPES else None
+        if stage == "model":
+            if error in TIMEOUT_TYPES:
+                return "model_timeout", stage, error
+            if error == "JSONDecodeError":
+                return "model_invalid_response", stage, error
+            return "model_failed", stage, error
+        if stage == "decision_validation":
+            return "model_invalid_response", stage, error
+        if stage in {"execute", "complete"}:
+            return "native_tool_failed", stage, error
+        if stage == "prepare":
+            return "inventory_prepare_failed", stage, error
+        if stage == "authority":
+            return "decision_authority_failed", stage, error
+        return "response_error", stage, error
+    return "response_error", None, None
+
+
 def classify(rows):
     tools = [r.get("payload", {}) for r in rows if r.get("role") == "tool"]
     labels = {p.get("validation") for p in tools if isinstance(p.get("validation"), str)}
@@ -97,7 +137,18 @@ def classify(rows):
         cause = "unclassified"
     starts = [r["at"] for r in rows if r.get("role") == "customer" and isinstance(r.get("at"), (int, float))]
     seconds = max(0, final["at"] - min(starts)) if starts and final else None
-    return {"cause": cause, "selected_count": selected, "coverage_complete": complete,
+    outcome, stage, error = failure_details(rows) if cause == "response_error" else (cause, None, None)
+    inventory_match = {
+        "not_owned": "exact_not_owned",
+        "owned_unavailable": "owned_unavailable",
+        "available": "offer_verified",
+    }.get(inventory_status if isinstance(inventory_status, str) else None, "unknown")
+    if cause == "no_candidate":
+        inventory_match = "no_candidate"
+    elif cause == "offered":
+        inventory_match = "offer_verified"
+    return {"cause": cause, "outcome": outcome, "failure_stage": stage, "error_type": error,
+            "inventory_match": inventory_match, "selected_count": selected, "coverage_complete": complete,
             "inventory_status": inventory_status,
             "checkout": checkout, "replied": bool(final), "latency_seconds": round(seconds, 2) if seconds is not None else None,
             "validations": sorted(labels)[:12]}
@@ -137,6 +188,7 @@ def aggregate(requests, sales, start, end):
             "settled": len(settled), "refunded": sum(r["status"] == "refunded" for r in settled),
             "ledger_margin": sum(r["price"] - r["cost"] for r in settled if r["status"] == "settled"),
             "actual_profit": None, "causes": dict(Counter(r["cause"] for r in rows)),
+            "outcomes": dict(Counter(r.get("outcome", r["cause"]) for r in rows)),
             "p50_seconds": latencies[len(latencies) // 2] if latencies else None,
             "p95_seconds": latencies[max(0, math.ceil(len(latencies) * .95) - 1)] if latencies else None,
             "start": start, "end": end}
@@ -290,7 +342,7 @@ def project(snapshot, hours):
     }
     if "실제 문의 추적" in bad:
         for win in (current, previous):
-            for key in ("requests", "replied", "offered", "checkout_requests", "p50_seconds", "p95_seconds", "causes"):
+            for key in ("requests", "replied", "offered", "checkout_requests", "p50_seconds", "p95_seconds", "causes", "outcomes"):
                 win[key] = None
         series = []
     if "매매·매입 장부" in bad:
