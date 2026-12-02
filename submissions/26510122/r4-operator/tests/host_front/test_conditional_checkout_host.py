@@ -43,28 +43,36 @@ class TypedCheckoutTests(unittest.TestCase):
         self.policy.chmod(0o600)
         self.authority = DecisionAuthority(self.root, clock=lambda: 1000)
         self.calls = []
+        self.model_messages = []
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_choice(self, choice, text="G00000001 결제서 부탁합니다. 결제서 없이는 구매하지 않을게요.", timeout=30):
+    def run_choice(self, choice, text="G00000001 결제서 부탁합니다. 결제서 없이는 구매하지 않을게요.",
+                   timeout=30, *, rows=None, target_skus=()):
+        rows = [dict(ROW)] if rows is None else rows
         outer = self
         class Model:
             calls = 0
             def complete(self, messages, **kwargs):
                 self.calls += 1
-                outer.assertNotIn("private-right", str(messages))
+                outer.model_messages.append(deepcopy(messages))
+                outer.assertNotIn("x" * 43, str(messages))
+                outer.assertNotIn("client-controlled-commit", str(messages))
+                if isinstance(choice, Exception):
+                    raise choice
                 return json.dumps(choice, ensure_ascii=False)
         def native(args, *, timeout):
             self.calls.append(deepcopy(args))
             if args["op"] == "prepare":
                 return {"status": "prepared", "snapshot": "a"*64, "observed_at": 990,
-                        "valid_until": 1080, "rows": [dict(ROW)], "payment_request": {"status": "not_issued"}}
+                        "valid_until": 1080, "rows": rows, "payment_request": {"status": "not_issued"}}
             return {"reply": "검증 결과", "data": {"payment_request": {"status": "not_issued"}}}
         model = Model()
         tool = ConditionalCheckout(native, clock=lambda:1000, authority=self.authority)
+        self.checkout = tool
         answer = tool.answer(text, model, timeout=timeout, model_timeout=8, public_text=text,
-                             broker={"right": "x"*43, "commit": "client-controlled-commit"}, target_skus=())
+                             broker={"right": "x"*43, "commit": "client-controlled-commit"}, target_skus=target_skus)
         self.assertEqual(model.calls, 1)
         return answer, tool
 
@@ -109,6 +117,65 @@ class TypedCheckoutTests(unittest.TestCase):
         self.run_choice(decision() | {"item": REF | {"price_credits":4200}})
         self.assertEqual(self.calls[-1]["decision"]["item"]["price_credits"], 4200)
 
+    def test_every_prepared_field_and_row_is_sent_in_order(self):
+        for count in (133, 140):
+            with self.subTest(count=count):
+                food = dict(ROW, sku="F00000002", kind="food", expires_at=1081.5, food_expiry_verified=True,
+                            name='가상 떡 "고운 × 20개" / 100g')
+                rows = [food, dict(ROW, grade="A"), dict(ROW, price_credits=4600)]
+                rows.extend(dict(ROW, sku=f"G{number:08x}") for number in range(3, count - 1))
+                rows.append(dict(ROW))
+                self.run_choice(decision(), rows=rows, target_skus=(ROW["sku"], food["sku"]))
+                payload = self.model_messages[-1][-1]["content"]
+                evidence = json.loads(payload)
+                self.assertEqual(evidence["row_columns"],
+                                 ["sku", "name", "kind", "grade", "price_credits", "min_price_credits",
+                                  "expires_at", "food_expiry_verified"])
+                self.assertEqual(len(evidence["rows"]), count)
+                decoded = [dict(zip(evidence["row_columns"], row, strict=True)) for row in evidence["rows"]]
+                self.assertEqual(decoded, rows)
+                self.assertEqual(evidence["prior_product_focus"], [food["sku"], ROW["sku"]])
+                self.assertEqual(evidence["as_of"], 990)
+                self.assertEqual(self.checkout.last_metrics["inventory_rows"], count)
+                self.assertEqual(self.checkout.last_metrics["input_json_bytes"], len(payload.encode("utf-8")))
+
+    def test_absent_inventory_stays_empty_and_preserves_requested_sku(self):
+        choice = decision("hold") | {"item": None, "info_items": [], "inventory_match": "no_candidate",
+                                     "assent_span": None}
+        self.run_choice(choice, "G00000001 재고 있나요?", rows=[])
+        self.assertEqual(json.loads(self.model_messages[-1][-1]["content"])["rows"], [])
+        sent = self.calls[-1]["decision"]
+        self.assertEqual(sent["target"], choice["target"])
+        self.assertEqual(sent["inventory_match"], "no_candidate")
+        self.assertIsNone(sent["item"])
+
+    def test_corrupt_preparation_fails_before_asking_model(self):
+        missing_field = {key: value for key, value in ROW.items() if key != "expires_at"}
+        for rows, reason in (([ROW, dict(ROW, name="다른 상품")], "duplicate prepared inventory identity"),
+                             ([missing_field], "invalid inventory row"),
+                             ([dict(ROW, name="가" * 40000)], "decision evidence too large")):
+            with self.subTest(reason=reason):
+                self.calls.clear()
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.run_choice(decision(), rows=rows)
+                self.assertEqual([call["op"] for call in self.calls], ["prepare"])
+                self.assertEqual(self.model_messages, [])
+
+    def test_report_keeps_model_stage_and_elapsed_time_on_timeout(self):
+        with self.assertRaises(TimeoutError):
+            self.run_choice(TimeoutError())
+        self.assertEqual([call["op"] for call in self.calls], ["prepare"])
+        self.assertEqual(self.checkout.last_stage, "model")
+        self.assertIsNone(self.checkout.last_decision)
+        self.assertEqual(self.checkout.last_metrics["inventory_rows"], 1)
+        self.assertGreater(self.checkout.last_metrics["input_json_bytes"], 0)
+        self.assertGreaterEqual(self.checkout.last_metrics["model_seconds"], 0)
+
+    def test_incomplete_requirements_are_passed_to_native_unchanged(self):
+        choice = decision() | {"conditions_complete": False}
+        self.run_choice(choice)
+        self.assertIs(self.calls[-1]["decision"]["conditions_complete"], False)
+
     def test_fabricated_public_price_and_title_evidence_are_rejected(self):
         choices = [decision() | {"info_items":[dict(REF,price_credits=4400,relation="match")]},
                    decision() | {"title_facts":[{"sku":ROW["sku"],"kind":"listing_count","value":20,"evidence":"판매자 실물 증빙"}]}]
@@ -116,9 +183,15 @@ class TypedCheckoutTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.run_choice(choice)
 
     def test_title_interpretation_is_model_supplied_and_bound_to_source(self):
-        fact = {"sku":ROW["sku"],"kind":"listing_count","value":20,"evidence":"20개"}
-        self.run_choice(decision() | {"title_facts":[fact]})
+        row = dict(ROW, name='합성 용기 "100g × 20개" (한정)')
+        fact = {"sku":ROW["sku"],"kind":"listing_count","value":20,"evidence":"× 20개"}
+        self.run_choice(decision() | {"title_facts":[fact]}, rows=[row])
         self.assertEqual(self.calls[-1]["decision"]["title_facts"], [fact])
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "unbound title fact"):
+            self.run_choice(decision() | {"title_facts": [dict(fact, evidence="x 20개")]}, rows=[row])
+        self.assertEqual([call["op"] for call in self.calls], ["prepare"])
+        self.assertEqual(self.checkout.last_stage, "decision_validation")
 
     def test_short_execution_budget_blocks_payment_mechanically(self):
         self.run_choice(decision(), timeout=10)

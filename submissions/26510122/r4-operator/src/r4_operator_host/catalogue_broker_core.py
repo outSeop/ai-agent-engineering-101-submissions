@@ -521,7 +521,8 @@ class Broker:
                 signed = isinstance(data, dict) and isinstance(data.get("checkout_jwt"), str) and bool(data["checkout_jwt"])
                 result_kind = "signed_checkout" if signed else "conditional_checkout_hold"
                 event("tool", {"action": "conditional_checkout", "validation": result_kind,
-                               "customer_channel": "signed_checkout" if signed else "customer_text"})
+                               "customer_channel": "signed_checkout" if signed else "customer_text",
+                               "decision_metrics": dict(getattr(conditional, "last_metrics", {}))})
                 summary = getattr(conditional, "last_decision", None) or {}
                 event("model", {"action": "conditional_product_selection", "Model_calls": 1,
                                 "product_inquiry": summary.get("product_inquiry") is True,
@@ -547,7 +548,8 @@ class Broker:
                 result_kind = "conditional_checkout_unavailable"
                 event("tool", {"action": "conditional_checkout", "validation": "tool_unavailable",
                                    "failure_stage": getattr(conditional, "last_stage", "unknown"),
-                                   "error_type": type(error).__name__})
+                                   "error_type": type(error).__name__,
+                                   "decision_metrics": dict(getattr(conditional, "last_metrics", {}))})
                 return deliver(core.respond(
                     "현재 조건부 결제 처리 결과를 확인하지 못했습니다. 기존 결제서가 있다면 다시 발급을 요청하기 전에 확인해 주세요."
                 ))
