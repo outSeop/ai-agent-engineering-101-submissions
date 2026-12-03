@@ -99,7 +99,8 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
  managed=load('edge_managed_public_catalogue',bundle/'managed_runtime_public_catalogue_host_candidate.py')
  class EdgeBudgetBroker(broker.Broker):
   def __init__(self,*args,**kwargs):
-   kwargs.update(seconds=40,model_seconds=30,max_steps=1)
+   # Match the managed prepared-request budget; never shrink its signer reserve.
+   kwargs.update(seconds=55,model_seconds=30,max_steps=1)
    super().__init__(*args,**kwargs)
  managed.Broker=EdgeBudgetBroker
  if options_override is None:

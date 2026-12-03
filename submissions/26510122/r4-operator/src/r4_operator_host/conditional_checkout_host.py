@@ -152,6 +152,7 @@ class ConditionalCheckout:
         deadline = monotonic() + timeout
         self.last_decision = None
         self.last_metrics = {}
+        self.last_metrics["request_budget_seconds"] = round(timeout, 3)
         self.last_stage = "prepare"
         def remaining():
             left = deadline - monotonic()

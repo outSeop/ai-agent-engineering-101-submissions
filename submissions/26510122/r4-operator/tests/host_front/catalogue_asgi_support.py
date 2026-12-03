@@ -134,6 +134,16 @@ def run_case(operator,out,case,build,runtime,frontdir,runner,edge,config,fixture
  app=runner.assemble(official,operator,runtime,build['runtime_manifest_sha256'],ctx,Instrument(),trace=out/'logs/front-private.jsonl',old_request=forbidden_old,options_override={'catalogue_source_factory':factory,'public_phase_report':phases.append},toolbox_factory=toolbox_factory,_front=edge,admission=admission,config=config,isolated_root=out,host_state_db=out/'tasks.sqlite3',persistent_engine=True)
  if not hasattr(app,'loaded_broker'):raise ValueError('reviewed assembler must expose loaded_broker; no legacy fallback')
  assembled['app']=app
+ # Observe the Broker arguments AFTER the exact frozen assembler's
+ # EdgeBudgetBroker override. Direct Broker fixtures cannot see it.
+ assembled_budgets=[]
+ original_broker_init=app.loaded_broker.Broker.__init__
+ def budget_checked(instance,*args,**kwargs):
+  budget={k:kwargs.get(k) for k in ('seconds','model_seconds','max_steps')}
+  assembled_budgets.append(budget)
+  assert budget=={'seconds':55,'model_seconds':30,'max_steps':1}, 'assembled budget drift: '+str(budget)
+  return original_broker_init(instance,*args,**kwargs)
+ app.loaded_broker.Broker.__init__=budget_checked
  if Path(app.host_state_db.path)!=out/'tasks.sqlite3':raise ValueError('persistent test state escaped isolated root')
  app.host_state_db.set_maintenance(True)
  payload={'jsonrpc':'2.0','id':uuid4().hex,'method':'SendMessage','params':{'message':{'messageId':uuid4().hex,'role':'ROLE_USER','parts':[{'text':CASES[case]}],'metadata':{'from':'synthetic-unverified-guest'}}}}
@@ -144,6 +154,8 @@ def run_case(operator,out,case,build,runtime,frontdir,runner,edge,config,fixture
  elapsed=round(time.monotonic()-begin,4);body=response.json();result=body.get('result',{});task=result.get('task',result);reply=task.get('status',{}).get('message',{}).get('parts',[{}])[0].get('text')
  verified=[r for op,r in native_results if op in ('render','fallback','prepared_fallback','semantic_candidates') and isinstance(r,dict) and r.get('status')=='rendered'];exact=bool(verified and verified[-1].get('reply')==reply)
  safe={'case':case,'status':'verified_genuine_ASGI_final_reply' if response.status_code==200 and exact and len(model_metrics)==1 else 'not_verified','http_status':response.status_code,'final_reply_exact_genuine':exact,'reply_sha256':digest(reply.encode()) if isinstance(reply,str) else None,'reply_characters':len(reply) if isinstance(reply,str) else 0,'native_operations':[op for op,r in native_results],'native_semantic_version':build['native_semantic_version'],'source_rows':117,'fixture_observed_at':fixture_clock,'fixture_food_expires_at':document['units'][0]['expires_at'],'source_snapshot_sha256':digest(raw),'cross_run_reply_hash_fixed':False,'SDK_clock_unchanged':True,'legacy_fixture_rows':30,'source_truncated':False,'model_calls':len(model_metrics),'Model_metrics':model_metrics,'phase_metrics':phases,'maintenance_closed_503_without_Model':True,'legacy_admission_used':False,'legacy_admission_count':admission.read()['admissions'],'durable_current_owner_indexed':app.host_state_db.transport_route(task.get('id'))=='current','legacy_context_calls':sum(x.get('action')=='context' for x in legacy),'financial_executor_attempts':sum(x.get('action')!='context' for x in legacy),'legacy_fixture_unchanged':digest(encode(base))==original_hash,'isolated_root_for_agent_mind_app_toolbox':True,'persistent_engine':True,'fixture_SQLiteTaskStore':type(app.store).__name__,'persistent_DB_isolated':Path(app.host_state_db.path)==out/'tasks.sqlite3','tool_tokens':0,'tool_addresses':0,'NoWallet':True,'production_identity_persona_DB_log_reads':0,'actual_Model_called':False,'actual_market_API_POST_pay_DB_service_calls':0,'listener_started':False,'total_transport_seconds':elapsed,'bound_runtime_manifest_sha256':build['runtime_manifest_sha256'],'bound_front_manifest_sha256':build['front_manifest_sha256']}
+ safe['assembled_broker_budgets']=assembled_budgets
+ assert len(assembled_budgets)==1
  expected=deepcopy(ACTION)
  if case=='repeated-positive':expected['args']['groups']=expected['args']['groups'][:1]
  semantic_args=[a for a in native_arguments if a.get('op')=='semantic_candidates']
