@@ -137,7 +137,7 @@ class FrontEdge:
             if message['type']=='http.response.start':
                 message={**message,'headers':[*message.get('headers',[]),(b'x-r4-edge',self.marker)]};self.record(route=route,status=message['status'],has_task=bool(task),seconds=round(time.monotonic()-began,4))
             await send(message)
-        state={'deadline':began+40,'calls':0};token=_REQUEST_BUDGET.set(state)
+        state={'deadline':began+55,'calls':0};token=_REQUEST_BUDGET.set(state)
         try:
             return await self.app(scope,replay,observed)
         finally:

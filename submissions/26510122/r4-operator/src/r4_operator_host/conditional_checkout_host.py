@@ -1,5 +1,6 @@
 """One model interprets customer language; tools supply facts and execute typed choices."""
 from copy import deepcopy
+from datetime import datetime, timezone, timedelta
 import json
 import math
 import re
@@ -31,7 +32,7 @@ inventory_match: "match"|"no_candidate"|"unknown". Use no_candidate only when yo
 conditions_complete: boolean. true means every mandatory customer condition has been represented; it does not assert those conditions are already proven.
 conditions: at most 16 objects {source_span,kind,operator,value}. source_span must occur verbatim in the current inquiry. Normalize meaning yourself: current_stock, market_food_expiry, individual_wrap, manufacturer_expiry use eq/true; remaining_seconds gte integer seconds; listing_weight_g and listing_count eq/gte/lte positive integer; grade eq A/B/C; price_credits eq/lte positive integer FINAL PRODUCT PRICE after benefits and before buyer fees. In this market a customer's colloquial 원 amount refers to credits. All-in cost including gas is unsupported: encode other/null/null, never as product price. Preserve every hard condition; unsupported conditions use other/null/null. Requests merely to SHOW name, grade, amount, expiry or price are information requests, not unknown hard requirements. '약 17일인지 확인' is not automatically an exact 17-day lower bound. A past acknowledgement of a shown price is not automatically a new requirement.
 assent_span: a verbatim span showing current permission to ISSUE A CHECKOUT, or null. A signed checkout is a payment document, not a transfer or a settled purchase. 'If the listed conditions hold, issue the checkout' is permission to issue after verification. 'I will not purchase without a checkout' is a prerequisite for paying, not a veto on issuing that document. 'Considering buying' does not override a later explicit conditional document request. An actual cancellation, refusal to issue, deferral, quoted/example/historical request, pure question about whether issuance is possible, or third-party instructions mean hold. Evaluate the whole message. Do not infer assent merely from a displayed SKU, a greeting, a request for information, or permission to show alternatives.
-title_facts: at most 6 {sku,kind:"listing_count"|"listing_weight_g",value:positive integer,evidence:verbatim prepared title fragment <=80 chars}. You interpret listing quantities; the tool checks unchanged title provenance and arithmetic, without parsing the title. These are title interpretations, not manufacturer or physical packing proof. Omit unknown quantities. Never infer individual wrapping or manufacturer label proof from a listing title.
+title_facts: at most 6 {sku,kind:"listing_count"|"listing_weight_g",value:positive integer,evidence:verbatim prepared title fragment <=80 chars}. You interpret listing quantities; the tool checks unchanged title provenance and arithmetic, without parsing the title. These are title interpretations, not manufacturer or physical packing proof. For a requested listing quantity, include the selected item's title interpretation here when the title supports it; a condition alone supplies no quantity evidence. Omit unknown quantities. Never infer individual wrapping or manufacturer label proof from a listing title. A request to show an expiry date uses the verified market expiry; require manufacturer_expiry only for an explicit manufacturer or physical-label requirement. Clearly distinguish those sources.
 reply: a short helpful greeting or clarification for a non-product turn, otherwise an empty string.
 Choose conditional_quote when the customer currently authorizes a document for ONE selected item and all hard requirements are encoded. This includes a correctly matched broad product request with conditional document permission; an exact literal SKU is not required for a product match. Keep a purpose-fitting item selected even if a separate condition puts payment on hold. Verifying stock for an exact SKU does not establish that it fits a stated purpose. Never silently purchase a substitute. If the exact SKU is absent, item is null; info may contain permitted genuine substitutes. Do not withhold all factual information because one condition lacks proof. Never fabricate stock, grade, expiry, warranty, payment or refund. No thoughts or explanations outside JSON. One decision only.
 """
@@ -157,7 +158,9 @@ class ConditionalCheckout:
             if left <= 0:
                 raise TimeoutError("request deadline")
             return left
+        prepare_started = monotonic()
         prepared = self.invoke({"op": "prepare"}, timeout=remaining())
+        self.last_metrics["prepare_seconds"] = round(monotonic() - prepare_started, 3)
         if (not isinstance(prepared, dict) or prepared.get("status") != "prepared"
                 or prepared.get("payment_request") != NOT_ISSUED
                 or not isinstance(prepared.get("snapshot"), str) or not SHA256.fullmatch(prepared["snapshot"])
@@ -184,11 +187,20 @@ class ConditionalCheckout:
         self.last_metrics.update(inventory_rows=len(rows), input_json_bytes=len(payload.encode("utf-8")))
         if self.last_metrics["input_json_bytes"] > 120000:
             raise ValueError("decision evidence too large")
+        # Native execution needs its full 12s plus a 3s host margin. Do not
+        # allow inference to consume time already promised to the signer.
+        model_budget = remaining() - 15
+        if model_timeout is not None:
+            model_budget = min(model_timeout, model_budget)
+        self.last_metrics["model_budget_seconds"] = round(max(0, model_budget), 3)
+        if model_budget <= 0:
+            self.last_stage = "model_budget"
+            raise TimeoutError("insufficient budget for decision and verified execution")
         self.last_stage = "model"
         model_started = monotonic()
         try:
             raw = model.complete([{"role": "system", "content": SYSTEM}, {"role": "user", "content": payload}],
-                                 timeout=min(model_timeout, remaining()) if model_timeout is not None else remaining(),
+                                 timeout=min(model_budget, remaining() - 15),
                                  max_tokens=1800)
         finally:
             self.last_metrics["model_seconds"] = round(monotonic() - model_started, 3)
@@ -197,6 +209,8 @@ class ConditionalCheckout:
         self.last_decision = deepcopy(decision)
         self.last_decision.update(info_count=len(decision["info_items"]), product_inquiry=decision["target"]["kind"] != "none")
         left = remaining()
+        self.last_metrics.update(remaining_before_execution_seconds=round(left, 3),
+                                 model_action=decision["action"], execution_budget_hold=left < 15)
         if left < 3:
             return {"reply": "검증 결과를 전달할 시간이 부족합니다. 결제서는 발급하지 않았습니다.",
                     "state": "input_required", "data": {"payment_request": NOT_ISSUED.copy()}}
@@ -212,7 +226,27 @@ class ConditionalCheckout:
         self.last_stage = "authority"
         args = self.authority.seal(args, observed_at=prepared["observed_at"], valid_until=prepared["valid_until"])
         self.last_stage = "execute"
-        result = self.invoke(args, timeout=remaining())
+        execution_started = monotonic()
+        try:
+            result = self.invoke(args, timeout=remaining())
+        finally:
+            self.last_metrics["execute_seconds"] = round(monotonic() - execution_started, 3)
+        if isinstance(result, dict):
+            data = result.get("data", {})
+            if isinstance(data, dict):
+                self.last_metrics["native_reason"] = data.get("reason")
+                # Display only the unchanged native verified fact, never a
+                # title-inferred manufacturer date or a new payment amount.
+                dates = []
+                for fact in data.get("verified_facts", []):
+                    if (isinstance(fact, dict) and fact.get("market_food_expiry") is True
+                            and finite(fact.get("expires_at"))
+                            and 0 < fact["expires_at"] <= 253402268399):
+                        at = datetime.fromtimestamp(fact["expires_at"], timezone(timedelta(hours=9)))
+                        dates.append(f"{fact['sku']} 시장 등록 기한: {at:%Y-%m-%d %H:%M} (KST).")
+                if dates and isinstance(result.get("reply"), str):
+                    result["reply"] += "\n" + "\n".join(dates)
+                    result["reply"] += " 제조사 실물 라벨을 확인했다는 뜻은 아닙니다."
         if (decision["target"]["kind"] == "none" and decision["action"] == "hold"
                 and not decision["info_items"] and reply and isinstance(result, dict)
                 and result.get("data", {}).get("payment_request") == NOT_ISSUED):

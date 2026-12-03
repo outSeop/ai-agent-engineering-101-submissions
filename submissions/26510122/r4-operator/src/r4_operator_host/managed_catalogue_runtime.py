@@ -181,7 +181,8 @@ def managed_classes(official, *, enable_stock=False, stock_lines=10, native_cust
             if catalogue_source_factory is not None:
                 catalogue=catalogue_source_factory(execute)
                 if getattr(catalogue,"prepared",False):
-                    options.update(catalogue=catalogue,max_steps=1,seconds=40,model_seconds=30)
+                    # 30s inference + preparation + 15s verified execution + 5s delivery.
+                    options.update(catalogue=catalogue,max_steps=1,seconds=55,model_seconds=30)
                 else:
                     options.update(catalogue=catalogue,max_steps=3,seconds=65,model_seconds=35)
             elif native_customer_context_factory is not None:

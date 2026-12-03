@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/r4_operator_host"))
 from cryptography.hazmat.primitives import serialization
@@ -44,6 +45,7 @@ class TypedCheckoutTests(unittest.TestCase):
         self.authority = DecisionAuthority(self.root, clock=lambda: 1000)
         self.calls = []
         self.model_messages = []
+        self.model_options = []
 
     def tearDown(self):
         self.temp.cleanup()
@@ -57,6 +59,7 @@ class TypedCheckoutTests(unittest.TestCase):
             def complete(self, messages, **kwargs):
                 self.calls += 1
                 outer.model_messages.append(deepcopy(messages))
+                outer.model_options.append(kwargs)
                 outer.assertNotIn("x" * 43, str(messages))
                 outer.assertNotIn("client-controlled-commit", str(messages))
                 if isinstance(choice, Exception):
@@ -193,10 +196,43 @@ class TypedCheckoutTests(unittest.TestCase):
         self.assertEqual([call["op"] for call in self.calls], ["prepare"])
         self.assertEqual(self.checkout.last_stage, "decision_validation")
 
-    def test_short_execution_budget_blocks_payment_mechanically(self):
-        self.run_choice(decision(), timeout=10)
-        self.assertEqual(self.calls[-1]["decision"]["action"], "hold")
-        self.assertLess(self.calls[-1]["budget_seconds"], 12)
+    def test_insufficient_budget_does_not_start_a_doomed_model_call(self):
+        with self.assertRaisesRegex(TimeoutError, "insufficient budget"):
+            self.run_choice(decision(), timeout=10)
+        self.assertEqual([call["op"] for call in self.calls], ["prepare"])
+        self.assertEqual(self.model_messages, [])
+
+    def test_thirty_second_decision_retains_verified_execution_time(self):
+        # A monotonic clock advances inside the one decision, without sleeping.
+        elapsed = [0.0]
+        outer = self
+        class Model:
+            def complete(self, messages, **options):
+                outer.assertGreaterEqual(options["timeout"], 30)
+                outer.assertLessEqual(options["timeout"], 35)
+                elapsed[0] += 30
+                return json.dumps(decision())
+        def native(args, *, timeout):
+            outer.calls.append(deepcopy(args))
+            if args["op"] == "prepare":
+                elapsed[0] += 2
+                return {"status": "prepared", "snapshot": "a"*64, "observed_at": 990,
+                        "valid_until": 1080, "rows": [ROW],
+                        "payment_request": {"status": "not_issued"}}
+            outer.assertGreaterEqual(timeout, 15)
+            return {"reply": "unchanged", "data": {"payment_request": {"status": "not_issued"}}}
+        lane = ConditionalCheckout(native, clock=lambda: 1000, authority=self.authority)
+        with patch("conditional_checkout_host.monotonic", side_effect=lambda: elapsed[0]):
+            lane.answer("G00000001 결제서 부탁합니다", Model(), timeout=50, model_timeout=30,
+                        public_text="G00000001 결제서 부탁합니다", broker={})
+        self.assertEqual(self.calls[-1]["decision"]["action"], "conditional_quote")
+        self.assertFalse(lane.last_metrics["execution_budget_hold"])
+        self.assertEqual(lane.last_metrics["remaining_before_execution_seconds"], 18)
+
+    def test_model_timeout_always_reserves_signer_budget(self):
+        self.run_choice(decision(), timeout=20)
+        self.assertLessEqual(self.model_options[-1]["timeout"], 5)
+        self.assertGreaterEqual(self.checkout.last_metrics["remaining_before_execution_seconds"], 15)
 
     def test_disabled_recovery_does_not_disable_normal_decision_authority(self):
         self.run_choice(decision())
