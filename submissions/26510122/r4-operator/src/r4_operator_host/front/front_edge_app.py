@@ -20,7 +20,7 @@ class OneDecisionModel:
         left=state['deadline']-time.monotonic()
         if left<=5:raise EdgeModelBudgetExceeded('request budget exhausted')
         state['calls']+=1
-        return callback(min(30,left-5,float(timeout)))
+        return callback(min(45,left-5,float(timeout)))
     def complete(self,messages,**kwargs):
         options=dict(kwargs)
         options['max_tokens']=min(1200,max(1,int(options.get('max_tokens',800))))
@@ -137,7 +137,7 @@ class FrontEdge:
             if message['type']=='http.response.start':
                 message={**message,'headers':[*message.get('headers',[]),(b'x-r4-edge',self.marker)]};self.record(route=route,status=message['status'],has_task=bool(task),seconds=round(time.monotonic()-began,4))
             await send(message)
-        state={'deadline':began+55,'calls':0};token=_REQUEST_BUDGET.set(state)
+        state={'deadline':began+70,'calls':0};token=_REQUEST_BUDGET.set(state)
         try:
             return await self.app(scope,replay,observed)
         finally:

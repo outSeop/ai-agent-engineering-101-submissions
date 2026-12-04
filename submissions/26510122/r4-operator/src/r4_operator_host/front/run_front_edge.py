@@ -84,6 +84,13 @@ def pinned_forum_validator(official,root,bundle,record):
   return True
  return validate
 
+def conditional_request_factory(source_factory,conditional,invoke,candidates):
+ def factory(execute):
+  scope=source_factory(execute)
+  scope.conditional_checkout=conditional.ConditionalCheckout(invoke,candidates=candidates)
+  return scope
+ return factory
+
 def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,options_override=None,toolbox_factory=None,_front=None,admission=None,config=None,isolated_root=None,host_state_db=None,persistent_engine=False):
  if _front is None or config is None:raise ValueError('reviewed edge module and configuration required before app assembly')
  meta=verify(op,bundle,pin,config);source_root=op.parent/'round-4';root=source_root
@@ -100,7 +107,8 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
  class EdgeBudgetBroker(broker.Broker):
   def __init__(self,*args,**kwargs):
    # Match the managed prepared-request budget; never shrink its signer reserve.
-   kwargs.update(seconds=55,model_seconds=30,max_steps=1)
+   has_inventory=getattr(kwargs.get('catalogue'),'conditional_checkout',None) is not None
+   kwargs.update(seconds=70 if has_inventory else 55,model_seconds=45 if has_inventory else 30,max_steps=1)
    super().__init__(*args,**kwargs)
  managed.Broker=EdgeBudgetBroker
  if options_override is None:
@@ -141,11 +149,9 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
  if 'conditional_checkout' in auxiliary and options_override is None:
   conditional=load('verified_conditional_checkout_host',bundle/'conditional_checkout_host.py')
   invoke=conditional.pinned_conditional_tool(official,bundle,root,auxiliary['conditional_checkout'],protected,lambda:box)
-  def conditional_factory(execute, source_factory=options['catalogue_source_factory']):
-   scope=source_factory(execute)
-   scope.conditional_checkout=conditional.ConditionalCheckout(invoke)
-   return scope
-  options={**options,'catalogue_source_factory':conditional_factory}
+  inventory_role=load('verified_inventory_roles',bundle/'inventory_roles.py')
+  inventory_candidates=inventory_role.InventoryCandidates(op/'runtime/inventory-index/index.sqlite3')
+  options={**options,'catalogue_source_factory':conditional_request_factory(options['catalogue_source_factory'],conditional,invoke,inventory_candidates)}
  state_db=None;task_store=None
  if persistent_engine and host_state_db is None:raise ValueError('persistent engine requires private HOST database')
  if host_state_db is not None:
