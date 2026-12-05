@@ -153,12 +153,36 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(set(third.calls[0]["event_refs"]), {event_ref("late-probe"), event_ref("actual")})
         self.assertTrue(all(call["op"] == "exclude" for call in third.calls))
 
+    def test_single_hangul_products_are_supported_without_relaxing_source_binding(self):
+        from customer_demand_host import _interpretation
+        for word in ("펜", "쌀", "빵"):
+            v={"intent":"inquiry","constraints":[],"groups":[{"relation":"all_of","items":[
+               {"product_phrase":word,"canonical":word,"queries":[word]}]}]}
+            self.assertEqual(_interpretation(v,word+" 있나요"),v)
+        for word in ("a","1"):
+            v["groups"][0]["items"][0]={"product_phrase":word,"canonical":word,"queries":[word]}
+            with self.assertRaises(ValueError):_interpretation(v,word+" 있나요")
+
+    def test_invalid_interpretation_does_not_block_valid_neighbour(self):
+        reader=lambda _:dataset([("bad",NOW-400,True,"held"),("good",NOW-399,True,"held")])
+        native=Recorder()
+        out=self.run_cycle(reader,Model(outcome="invalid"),native)
+        self.assertEqual(out["record_statuses"],{"interpretation_rejected":1,"recorded":1})
+        self.assertEqual([r["event_ref"] for r in native.calls],[event_ref("good")])
+        self.assertNotIn(event_ref("bad"),json.loads((self.directory/"checkpoint.json").read_text()))
+
+    def test_ignored_product_record_is_not_silently_marked_processed(self):
+        reader=lambda _:dataset([("missing",NOW-200,True,"held")])
+        out=self.run_cycle(reader,Model(),lambda args:{"status":"ignored"})
+        self.assertEqual(out["status"],"classification_pending")
+        self.assertNotIn(event_ref("missing"),json.loads((self.directory/"checkpoint.json").read_text()))
+
     def test_unclassified_and_native_failures_are_retryable(self):
         reader = lambda _: dataset([("one", NOW - 200, True, "held")])
         for outcome in ("timeout", "invalid", "split"):
             native = Recorder()
             result = self.run_cycle(reader, Model(outcome=outcome), native)
-            self.assertEqual(result["status"], "pending_error")
+            self.assertEqual(result["status"], "pending_error" if outcome == "timeout" else "classification_pending")
             self.assertEqual(native.calls, [])
             self.assertNotIn(TEXT, json.dumps(result))
             self.now += 300

@@ -154,6 +154,10 @@ def _term(value):
     return isinstance(value, str) and 0 < len(value.strip()) <= 80 and len(value) <= 80
 
 
+def _product_length(value):
+    return len(value) >= 2 or re.fullmatch(r"[가-힣]", value) is not None
+
+
 def _interpretation(value, text):
     if not isinstance(value, dict) or set(value) != {"groups", "constraints", "intent"}:
         raise ValueError("invalid interpretation")
@@ -168,8 +172,9 @@ def _interpretation(value, text):
             raise ValueError("invalid interpretation")
         for item in group["items"]:
             if (not isinstance(item, dict) or set(item) != {"product_phrase", "canonical", "queries"}
-                    or not _span(item["product_phrase"], text) or not 2 <= len(item["product_phrase"]) <= 100
-                    or not _term(item["canonical"]) or len(_normalize(item["canonical"])) < 2
+                    or not _span(item["product_phrase"], text) or not 1 <= len(item["product_phrase"]) <= 100
+                    or not _product_length(_normalize(item["product_phrase"]))
+                    or not _term(item["canonical"]) or not _product_length(_normalize(item["canonical"]))
                     or _normalize(item["canonical"]) != _normalize(item["product_phrase"])
                     or item["queries"] != [item["canonical"]]):
                 raise ValueError("invalid interpretation")
@@ -201,7 +206,10 @@ def _model_events(model, batch):
         ref = row["event_ref"]
         if not isinstance(ref, str) or ref not in supplied or ref in interpreted:
             raise ValueError("invalid model event")
-        interpreted[ref] = _interpretation(row["interpretation"], supplied[ref])
+        try:
+            interpreted[ref] = _interpretation(row["interpretation"], supplied[ref])
+        except ValueError:
+            interpreted[ref] = None  # Do not discard a valid neighbour in the same batch.
     if interpreted.keys() != supplied.keys():
         raise ValueError("incomplete model result")
     return interpreted
@@ -316,6 +324,10 @@ def collect_once(operator, state_dir, *, reader, model, recorder, publish_summar
                     if ref in skipped:
                         counts["excluded"] += 1
                         continue
+                    if interpretations[ref] is None:
+                        defer([row])
+                        counts["interpretation_rejected"] += 1
+                        continue
                     args = {name: row[name] for name in ("event_ref", "observed_at", "source_text", "outcome")}
                     try:
                         result = recorder({"op": "record", **args, "interpretation": interpretations[ref],
@@ -323,6 +335,9 @@ def collect_once(operator, state_dir, *, reader, model, recorder, publish_summar
                         status = result.get("status") if isinstance(result, dict) else None
                     except Exception:
                         status = None
+                    if status == "ignored" and interpretations[ref]["intent"] != "other":
+                        # A rejected product record is not a processed non-product turn.
+                        status = "record_rejected"
                     if isinstance(status, str) and status in TERMINAL:
                         seen[ref] = row["observed_at"]
                         _save_checkpoint(checkpoint, seen)
@@ -333,7 +348,7 @@ def collect_once(operator, state_dir, *, reader, model, recorder, publish_summar
             _save_checkpoint(checkpoint, seen)
             if retry_path.exists():
                 _save_checkpoint(retry_path, retry)
-            if counts["pending"]:
+            if counts["pending"] or counts["interpretation_rejected"]:
                 summary["status"] = "classification_pending"
         except Exception as error:
             # No exception messages or wrapped provider/native payload are copied to receipts.

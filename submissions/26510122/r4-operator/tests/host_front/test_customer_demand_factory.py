@@ -22,7 +22,7 @@ class FactoryTests(unittest.TestCase):
         self.root = Path(tmp.name) / "round-4"
         self.folder = self.root / "tools/customer_demand"
         self.folder.mkdir(parents=True)
-        self.bundle = self.operator / "deploy/customer_demand_native_v1"
+        self.bundle = self.operator / "deploy/customer_demand_native_v2"
         self.bundle.mkdir(parents=True)
         self.permission = {"write": [factory.DATABASE], "pay_limit": 0, "timeout": 8}
         self.create_tool()

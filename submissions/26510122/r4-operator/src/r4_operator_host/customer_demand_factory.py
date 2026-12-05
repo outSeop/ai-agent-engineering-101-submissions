@@ -65,7 +65,7 @@ def _official(operator):
 
 
 def _manifest(operator, expected_sha256):
-    path = operator / "deploy/customer_demand_native_v1/MANIFEST.json"
+    path = operator / "deploy/customer_demand_native_v2/MANIFEST.json"
     raw = _read(path)
     if not isinstance(expected_sha256, str) or not HEX.fullmatch(expected_sha256) or sha256(raw).hexdigest() != expected_sha256:
         raise ValueError("demand recorder manifest pin mismatch")

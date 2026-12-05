@@ -268,6 +268,26 @@ class ConditionalCheckout:
                 and result.get("data", {}).get("payment_request") == NOT_ISSUED):
             result["reply"] = reply
             result["state"] = "input_required"
+        data = result.get("data", {}) if isinstance(result, dict) else {}
+        if (isinstance(data, dict) and data.get("payment_request") == NOT_ISSUED
+                and data.get("reason") == "model_hold" and decision["target"]["kind"] == "product"
+                and decision["item"] is None and not decision["info_items"]
+                and not data.get("verified_facts") and self.clock() < prepared["valid_until"]):
+            witness = data.get("inventory_evidence", {})
+            full = (scope["complete"] and isinstance(witness, dict)
+                    and witness.get("complete") is True and witness.get("status") == "no_candidate")
+            status = "no_candidate_in_verified_inventory" if full else "no_candidate_in_reviewed_subset"
+            data["search_result"] = {"status": status, "source_rows": source_count,
+                                     "reviewed_rows": len(rows), "coverage_complete": bool(full),
+                                     "prepared_at": prepared["observed_at"], "binding": False}
+            self.last_metrics["search_status"] = status
+            result["reply"] = (
+                "문의 시점에 확인한 전체 판매 가능 재고에서는 요청에 맞는 상품을 찾지 못했습니다."
+                if full else
+                "현재 확인한 검색 후보에서는 요청에 맞는 상품을 찾지 못했습니다. "
+                "전체 재고의 미보유가 확인된 것은 아닙니다."
+            ) + "\n결제서는 발급하지 않았습니다."
+            result["state"] = "input_required"
         self.last_stage = "complete"
         return result
 

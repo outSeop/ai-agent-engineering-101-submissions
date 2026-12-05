@@ -51,7 +51,7 @@ class TypedCheckoutTests(unittest.TestCase):
         self.temp.cleanup()
 
     def run_choice(self, choice, text="G00000001 결제서 부탁합니다. 결제서 없이는 구매하지 않을게요.",
-                   timeout=30, *, rows=None, target_skus=()):
+                   timeout=30, *, rows=None, target_skus=(), native_result=None, candidates=None):
         rows = [dict(ROW)] if rows is None else rows
         outer = self
         class Model:
@@ -70,14 +70,43 @@ class TypedCheckoutTests(unittest.TestCase):
             if args["op"] == "prepare":
                 return {"status": "prepared", "snapshot": "a"*64, "observed_at": 990,
                         "valid_until": 1080, "rows": rows, "payment_request": {"status": "not_issued"}}
+            if native_result is not None:
+                return deepcopy(native_result)
             return {"reply": "검증 결과", "data": {"payment_request": {"status": "not_issued"}}}
         model = Model()
-        tool = ConditionalCheckout(native, clock=lambda:1000, authority=self.authority)
+        tool = ConditionalCheckout(native, clock=lambda:1000, authority=self.authority, candidates=candidates)
         self.checkout = tool
         answer = tool.answer(text, model, timeout=timeout, model_timeout=8, public_text=text,
                              broker={"right": "x"*43, "commit": "client-controlled-commit"}, target_skus=target_skus)
         self.assertEqual(model.calls, 1)
         return answer, tool
+
+    def test_no_match_reply_distinguishes_partial_scope_from_a_lookup_failure(self):
+        class Partial:
+            def select(self,text,rows,**kwargs):return rows[:1],{"mode":"indexed_candidates","complete":False}
+        d=decision("hold")|{"item":None,"info_items":[],"target":{"kind":"product","sku":None,"label":"합성 용기"},"inventory_match":"unknown","assent_span":None}
+        original={"reply":"요청 또는 시장 증빙을 확인하지 못했습니다.","data":{
+            "reason":"model_hold","payment_request":{"status":"not_issued"},"verified_facts":[],
+            "condition_report":[{"kind":"current_stock","status":"unknown"}]}}
+        answer,_=self.run_choice(d,"합성 용기 재고 있나요",rows=[ROW,dict(ROW,sku="G00000002")],native_result=original,candidates=Partial())
+        self.assertIn("검색 후보",answer["reply"])
+        self.assertNotIn("증빙",answer["reply"])
+        self.assertEqual(answer["data"]["condition_report"],original["data"]["condition_report"])
+        self.assertFalse(answer["data"]["search_result"]["coverage_complete"])
+
+    def test_full_absence_requires_the_native_full_inventory_witness(self):
+        d=decision("hold")|{"item":None,"info_items":[],"target":{"kind":"product","sku":None,"label":"합성 용기"},"inventory_match":"no_candidate","assent_span":None}
+        result={"reply":"old","data":{"reason":"model_hold","payment_request":{"status":"not_issued"},
+            "inventory_evidence":{"complete":True,"status":"no_candidate"},"verified_facts":[]}}
+        answer,_=self.run_choice(d,"합성 용기 재고 있나요",native_result=result)
+        self.assertIn("전체 판매 가능 재고",answer["reply"])
+        self.assertTrue(answer["data"]["search_result"]["coverage_complete"])
+
+    def test_real_tool_failure_is_never_relabelled_as_absence(self):
+        d=decision("hold")|{"item":None,"info_items":[],"target":{"kind":"product","sku":None,"label":"합성 용기"},"assent_span":None}
+        result={"reply":"lookup unavailable","data":{"reason":"source_integrity","payment_request":{"status":"not_issued"}}}
+        answer,_=self.run_choice(d,"합성 용기 재고 있나요",native_result=result)
+        self.assertEqual(answer,result)
 
     def test_document_prerequisite_is_not_reinterpreted_as_refusal(self):
         self.run_choice(decision())

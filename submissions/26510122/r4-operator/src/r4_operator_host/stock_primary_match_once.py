@@ -110,7 +110,7 @@ def main():
         if Path(name).name != name:
             raise ValueError("invalid package file")
         pinned_read(base / name, digest)
-    demand = op / "deploy/customer_demand_host_v1"
+    demand = op / "deploy/customer_demand_host_v3"
     pinned_read(demand / "run_once.py", manifest["demand_launcher_sha256"])
     run_existing_demand(demand / "run_once.py", op, manifest["demand_manifest_sha256"])
     sys.path.insert(0, str(base))
