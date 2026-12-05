@@ -3,20 +3,27 @@ from pathlib import Path
 from hashlib import sha256
 import json,os,shutil,sys,tempfile
 op=Path(sys.argv[1]).resolve();production='--production' in sys.argv
-work=op/'runtime/no-match-audit-20261205'
+work=op/'runtime/no-match-audit-20261205';work.mkdir(mode=0o700,parents=True,exist_ok=True)
 sys.path.insert(0,str(op/'kit'));import agent_kit as sdk
 os.umask(0o077)
 if production:root=op.parent/'round-4'
 else:
  root=Path(tempfile.mkdtemp(prefix='demand2-forge-',dir=op/'runtime'))
  for name in ['logs','.kit','tools']:(root/name).mkdir()
- shutil.copytree(op.parent/'round-4/tools/customer_demand',root/'tools/customer_demand')
+ baseline=op.parent/'round-4/tools/customer_demand'
+ if json.loads((baseline/'forge.json').read_text())['version']!=1:
+  baseline=op.parent/'round-4/tools/.deprecated/customer_demand@1'
+ shutil.copytree(baseline,root/'tools/customer_demand')
 old=json.loads((root/'tools/customer_demand/forge.json').read_text())
 if old['version']!=1 or (root/'tools/.deprecated/customer_demand@1').exists():raise RuntimeError('unexpected demand baseline/history')
 permission=sdk.forge_runner.parse_permission((root/'tools/customer_demand/permission.yml').read_text())['permission']
 if permission.get('wallet') or permission.get('network') or permission.get('identity') or permission.get('pay_limit',0):raise RuntimeError('demand must have no financial capability')
+logic_path=work/'customer_demand2_logic.py'
+test_path=work/'customer_demand2_test.py'
+if not logic_path.exists():logic_path=op/'deploy/customer_demand_native_v2/logic.py'
+if not test_path.exists():test_path=op/'deploy/customer_demand_native_v2/test.py'
 proposal={'name':'customer_demand','description':'Count source-bound customer product demand, including a single Korean syllable. Preserve existing statistics and privacy; no purchase or wallet authority.',
-          'permission':permission,'logic':(work/'customer_demand2_logic.py').read_text(),'test':(work/'customer_demand2_test.py').read_text()}
+          'permission':permission,'logic':logic_path.read_text(),'test':test_path.read_text()}
 class NoWallet:
  url=None
  def grant(self,*args):return None
