@@ -33,10 +33,15 @@ def expand(raw, rows):
         source=row(index)
         return {"sku":source["sku"],"grade":source["grade"],
                 "price_credits":source["price_credits"] if price is _PUBLIC else price}
-    pick=value["i"]
+    pick=value["i"];promotion=False
     if type(pick) is list:
         if len(pick)!=2:raise ValueError("invalid negotiated reference")
-        item=reference(pick[0],pick[1])
+        if pick[1]=="alt1":
+            source=row(pick[0]);price=source["price_credits"]-source["price_credits"]//100
+            if source["grade"]!="C" or not source["min_price_credits"]<=price<source["price_credits"]:
+                raise ValueError("alternative promotion unavailable")
+            item=reference(pick[0],price);promotion=True
+        else:item=reference(pick[0],pick[1])
     else:item=None if pick is None else reference(pick)
     infos=value["show"]
     if type(infos) is not list or len(infos)>3:raise ValueError("invalid compact information list")
@@ -45,6 +50,8 @@ def expand(raw, rows):
         if type(entry) is not list or len(entry)!=2:raise ValueError("invalid information reference")
         if type(entry[1]) is not str or entry[1] not in {"match","alternative"}:raise ValueError("invalid information relation")
         info_items.append(dict(reference(entry[0]),relation=entry[1]))
+    if promotion and (value["alt"] is not True or not any(info["sku"]==item["sku"] and info["grade"]=="C" and info["relation"]=="alternative" for info in info_items)):
+        raise ValueError("promotion requires model-selected permitted alternative")
     target=value["t"]
     if type(target) is not list or len(target)!=2:raise ValueError("invalid compact target")
     kind,span=target

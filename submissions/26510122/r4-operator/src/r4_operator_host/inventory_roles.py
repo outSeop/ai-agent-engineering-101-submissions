@@ -109,6 +109,8 @@ def classify_batch(db,units,client,*,api_key,timeout=12,batch_size=24):
  remaining=sum(installed.get(k)!=(v['fingerprint'],VERSION) for k,v in current.items())
  return {'status':'classified','classified':len(pending),'remaining':remaining,'model_calls':1,'provider':'decisions','model':'gpt-6-luna'}
 
+def seen_skus(rows):return {row['sku'] for row in rows}
+
 class InventoryCandidates:
  def __init__(self,path,*,limit=24):self.path=Path(path);self.limit=limit
  def select(self,text,rows,*,focus=()):
@@ -117,6 +119,8 @@ class InventoryCandidates:
   try:
    with open_index(self.path) as db:
     records={r[0]:r for r in db.execute('SELECT sku,fingerprint,name,path,label,version FROM item')}
+    from inventory_use_profiles import read_profiles
+    profiles=read_profiles(db,records,rows)
   except (OSError,ValueError,sqlite3.Error):return rows,{'mode':'full_fallback','reason':'index_unavailable','complete':True}
   query=normalized(text);matched=[];groups=defaultdict(list);unindexed=[];pinned=[]
   aliases={term for _,words in TAXONOMY.values() for term in words.split() if len(term)>=2}
@@ -141,6 +145,16 @@ class InventoryCandidates:
    if hits:
     groups[label].append((sum(len(t) for t in hits),sku,row));matched.extend(hits)
    elif label=='unknown':unindexed.append(row)
+  # Shared uses broaden evidence only; the customer model decides suitability.
+  from inventory_use_profiles import lookup_uses
+  wanted=lookup_uses(query,normalized)
+  for values in groups.values():
+   for _,sku,_ in values:wanted.update(profiles.get(sku,{}).get('uses',[]))
+  literal={sku for values in groups.values() for _,sku,_ in values}
+  related=sorted(((len(wanted.intersection(profiles.get(row['sku'],{}).get('uses',[]))),row['sku'],row)
+                  for row in rows if row['sku'] not in literal and wanted.intersection(profiles.get(row['sku'],{}).get('uses',[]))),
+                 key=lambda item:(-item[0],item[1]))[:6]
+  if related:groups['related_use']=related
   if not groups and not pinned:return rows,{'mode':'full_fallback','reason':'no_literal_hits','complete':True}
   if len(unindexed)>self.limit:return rows,{'mode':'full_fallback','reason':'index_incomplete','complete':True}
   selected=[];seen=set()
@@ -155,7 +169,9 @@ class InventoryCandidates:
   if len(selected)>self.limit:return rows,{'mode':'full_fallback','reason':'too_many_pinned','complete':True}
   if not selected:return rows,{'mode':'full_fallback','reason':'empty_selection','complete':True}
   return selected,{'mode':'indexed_candidates','complete':len(selected)==len(rows),'source_rows':len(rows),
-                   'candidate_rows':len(selected),'groups':sorted(groups),'matched_terms':sorted(set(matched))[:30]}
+                   'candidate_rows':len(selected),'groups':sorted(groups),'matched_terms':sorted(set(matched))[:30],
+                   'stock_profiles':{row['sku']:profiles[row['sku']] for row in selected if row['sku'] in profiles},
+                   'related_skus':[sku for _,sku,_ in related if sku in seen_skus(selected)]}
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--operator',type=Path,required=True);p.add_argument('--manifest-sha',required=True);p.add_argument('--batches',type=int,default=1);a=p.parse_args()
@@ -171,9 +187,14 @@ def main():
  for _ in range(min(8,a.batches)):
   _,doc=read_snapshot(op/'runtime/native-customer-context/latest.json')
   with open_index(op/'runtime/inventory-index/index.sqlite3',write=True) as db:
-   result=classify_batch(db,doc['units'],DecisionsClient(),api_key=private_key(op/'runtime/credentials/openai.env'))
+   key=private_key(op/'runtime/credentials/openai.env');client=DecisionsClient();deadline=time.monotonic()+12
+   result=classify_batch(db,doc['units'],client,api_key=key,timeout=max(1,deadline-time.monotonic()),batch_size=12)
+   from inventory_use_profiles import classify_profiles
+   left=deadline-time.monotonic()
+   result['profiles']=(classify_profiles(db,doc['units'],client,api_key=key,timeout=left,batch_size=12)
+                       if left>=3 else {'status':'postponed','remaining':1,'model_calls':0})
   out.append(result)
-  if result['remaining']==0:break
+  if result['remaining']==0 and result['profiles']['remaining']==0:break
  status={'at':time.time(),'elapsed_seconds':round(time.monotonic()-start,3),'batches':out,'role':'inventory_metadata_only','financial_calls':0,'customer_text_sent':False}
  path=op/'runtime/inventory-index/status.json';temp=path.with_suffix('.tmp');temp.write_text(json.dumps(status)+'\n');temp.chmod(0o600);os.replace(temp,path)
  print(json.dumps(status),flush=True)

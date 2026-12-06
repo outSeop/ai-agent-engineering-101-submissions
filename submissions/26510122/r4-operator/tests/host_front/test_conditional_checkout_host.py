@@ -114,6 +114,32 @@ class TypedCheckoutTests(unittest.TestCase):
         attach_reference_information(later,decision(),{"observed_at":1,"valid_until":2},[ROW],3)
         self.assertEqual(later,original)
 
+    def test_alternative_marker_uses_tool_price_and_requires_the_model_relation(self):
+        from decision_wire import expand
+        row=dict(ROW,grade="C",price_credits=4010,min_price_credits=3970)
+        raw={"a":"quote","i":[0,"alt1"],"show":[[0,"alternative"]],"t":["product","합성 용기"],
+             "alt":True,"ok":True,"c":[],"s":"결제서를 주세요"}
+        canonical,_=expand(json.dumps(raw,ensure_ascii=False),[row]);native,_=typed_decision(canonical,"합성 용기 결제서를 주세요",[row])
+        self.assertEqual(native["item"]["price_credits"],3970)
+        self.assertEqual(native["info_items"][0]["price_credits"],4010)
+        for bad in [dict(raw,alt=False),dict(raw,show=[[0,"match"]])]:
+            with self.assertRaises(ValueError):expand(json.dumps(bad),[row])
+        for badrow in [dict(row,grade="B"),dict(row,min_price_credits=4010)]:
+            with self.assertRaises(ValueError):expand(json.dumps(raw),[badrow])
+
+    def test_alternative_offer_is_separate_from_mileage_and_keeps_proof_hold(self):
+        from conditional_checkout_host import attach_alternative_offers
+        row=dict(ROW,grade="C",price_credits=4010,min_price_credits=3970)
+        d=decision("hold");d.update(allow_alternatives=True,item=None,info_items=[{k:row[k] for k in ("sku","grade","price_credits")}|{"relation":"alternative"}])
+        answer={"reply":"실물 증빙 미확인","data":{"payment_request":{"status":"not_issued"},
+            "verified_facts":[{"sku":row["sku"],"grade":"C","public_offer_price_credits":4010,"current_stock":True}],
+            "condition_report":[{"kind":"individual_wrap","status":"unknown"}]}}
+        attach_alternative_offers(answer,d,{"observed_at":990,"valid_until":1080},[row],1000)
+        self.assertEqual(answer["data"]["alternative_offers"][0]["discounted_base_price"],3970)
+        self.assertEqual(answer["data"]["payment_request"],{"status":"not_issued"})
+        self.assertEqual(answer["data"]["condition_report"][0]["status"],"unknown")
+        self.assertIn("마일리지 적립과 별개",answer["reply"])
+
     def test_compact_reference_expands_to_the_same_validated_native_decision(self):
         from decision_wire import expand
         text="합성 용기 20개 현재 재고가 있으면 결제서를 주세요"
