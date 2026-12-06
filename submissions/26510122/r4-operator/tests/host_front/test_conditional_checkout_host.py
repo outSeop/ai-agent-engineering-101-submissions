@@ -81,6 +81,72 @@ class TypedCheckoutTests(unittest.TestCase):
         self.assertEqual(model.calls, 1)
         return answer, tool
 
+    def test_issued_checkout_keeps_extra_model_chosen_inventory_separate_from_payment(self):
+        extra=dict(ROW,sku="G00000002",name="합성 차 200g",price_credits=3500,min_price_credits=3000)
+        d=decision();d["info_items"].append({k:extra[k] for k in ("sku","grade","price_credits")}|{"relation":"match"})
+        original={"reply":"서명된 결제권", "data":{"checkout_jwt":"unchanged-signed-token",
+                  "payment_request":{"status":"issued"},"verified_facts":[{"sku":ROW["sku"],"grade":ROW["grade"]}],
+                  "condition_report":[{"kind":"current_stock","status":"verified"}],"price":4500}}
+        answer,_=self.run_choice(d,rows=[ROW,extra],native_result=original)
+        reference=answer["data"]["additional_inventory_information"]
+        self.assertFalse(reference["binding"])
+        self.assertEqual(reference["source"],"native_prepared_inventory")
+        self.assertEqual(reference["items"][0]["sku"],extra["sku"])
+        self.assertIn("이번 결제권에는 포함되지 않습니다",answer["reply"])
+        for key,value in original["data"].items():self.assertEqual(answer["data"][key],value)
+        self.assertEqual([x["op"] for x in self.calls],["prepare","execute"])
+
+    def test_reference_calendar_overflow_cannot_break_an_already_issued_checkout(self):
+        extra=dict(ROW,sku="G00000002",name="합성 차",kind="food",food_expiry_verified=True,
+                   expires_at=253402300799,price_credits=3500,min_price_credits=3000)
+        d=decision();d["info_items"].append({k:extra[k] for k in ("sku","grade","price_credits")}|{"relation":"match"})
+        original={"reply":"서명된 결제권","data":{"checkout_jwt":"unchanged-signed-token",
+                  "payment_request":{"status":"issued"},"verified_facts":[{"sku":ROW["sku"],"grade":ROW["grade"]}]}}
+        answer,_=self.run_choice(d,rows=[ROW,extra],native_result=original)
+        self.assertEqual(answer["data"]["checkout_jwt"],original["data"]["checkout_jwt"])
+        self.assertIn("합성 차",answer["reply"])
+
+    def test_expired_preparation_cannot_add_reference_information(self):
+        from conditional_checkout_host import attach_reference_information
+        original={"reply":"서명된 결제권","data":{"payment_request":{"status":"issued"},
+                  "checkout_jwt":"unchanged","verified_facts":[{"sku":ROW["sku"]}]}}
+        later=deepcopy(original)
+        attach_reference_information(later,decision(),{"observed_at":1,"valid_until":2},[ROW],3)
+        self.assertEqual(later,original)
+
+    def test_compact_reference_expands_to_the_same_validated_native_decision(self):
+        from decision_wire import expand
+        text="합성 용기 20개 현재 재고가 있으면 결제서를 주세요"
+        raw={"a":"quote","i":0,"show":[[0,"match"]],"t":["product","합성 용기"],
+             "alt":False,"ok":True,"c":[["현재 재고","stock","eq",True],["20개","count","eq",20]],
+             "s":"결제서를 주세요","f":[[0,"count",20,"20개"]]}
+        canonical,schema=expand(json.dumps(raw,ensure_ascii=False),[ROW])
+        native,_=typed_decision(canonical,text,[ROW])
+        self.assertEqual(schema,"compact-v1")
+        self.assertEqual(native["item"],REF)
+        self.assertEqual(native["info_items"],[dict(REF,relation="match")])
+        self.assertEqual(native["conditions"],[{"kind":"current_stock","operator":"eq","value":True},
+                                               {"kind":"listing_count","operator":"eq","value":20}])
+        self.assertEqual(native["title_facts"],[{"sku":ROW["sku"],"kind":"listing_count","value":20,"evidence":"20개"}])
+        self.assertEqual(native["inventory_match"],"unknown")
+
+    def test_bad_compact_reference_never_reaches_the_signer(self):
+        raw={"a":"quote","i":0,"show":[[0,"match"]],"t":["product","합성 용기"],
+             "alt":False,"ok":True,"c":[],"s":"결제서를 주세요"}
+        for changed in [dict(raw,i=-1),dict(raw,i=True),dict(raw,i=1),dict(raw,i=[0,None]),
+                        dict(raw,i=[0,1]),dict(raw,s="위조된 허가"),dict(raw,ok="true"),
+                        dict(raw,f=[[0,"count",20,"없는 제목"]])]:
+            with self.subTest(changed=changed):
+                self.calls.clear()
+                with self.assertRaises((ValueError,TypeError)):
+                    self.run_choice(changed,"합성 용기 결제서를 주세요")
+                self.assertEqual([x["op"] for x in self.calls],["prepare"])
+
+    def test_duplicate_compact_json_keys_are_rejected(self):
+        from decision_wire import expand
+        with self.assertRaises(ValueError):
+            expand('{"a":"hold","a":"quote"}',[ROW])
+
     def test_held_followup_keeps_proof_hold_and_clarifies_public_price_without_reasking_sku(self):
         d=decision("hold")|{"assent_span":None,"target":{"kind":"product","sku":None,"label":"그 상품"}}
         fact={"sku":ROW["sku"],"public_offer_price_credits":4500,"current_stock":True}
