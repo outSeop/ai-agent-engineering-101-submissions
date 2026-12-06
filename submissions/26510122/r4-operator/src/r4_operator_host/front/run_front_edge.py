@@ -84,10 +84,10 @@ def pinned_forum_validator(official,root,bundle,record):
   return True
  return validate
 
-def conditional_request_factory(source_factory,conditional,invoke,candidates):
+def conditional_request_factory(source_factory,conditional,invoke,candidates,referrals=None):
  def factory(execute):
   scope=source_factory(execute)
-  scope.conditional_checkout=conditional.ConditionalCheckout(invoke,candidates=candidates)
+  scope.conditional_checkout=conditional.ConditionalCheckout(invoke,candidates=candidates,referrals=referrals)
   return scope
  return factory
 
@@ -151,7 +151,11 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
   invoke=conditional.pinned_conditional_tool(official,bundle,root,auxiliary['conditional_checkout'],protected,lambda:box)
   inventory_role=load('verified_inventory_roles',bundle/'inventory_roles.py')
   inventory_candidates=inventory_role.InventoryCandidates(op/'runtime/inventory-index/index.sqlite3')
-  options={**options,'catalogue_source_factory':conditional_request_factory(options['catalogue_source_factory'],conditional,invoke,inventory_candidates)}
+  referral_candidates=None
+  if 'referral_market' in auxiliary:
+   referral_module=load('verified_referral_service_host',bundle/'referral_service_host.py')
+   referral_candidates=referral_module.ReferralCandidates(root/'state/r4-referrals/referrals.sqlite3')
+  options={**options,'catalogue_source_factory':conditional_request_factory(options['catalogue_source_factory'],conditional,invoke,inventory_candidates,referral_candidates)}
  state_db=None;task_store=None
  if persistent_engine and host_state_db is None:raise ValueError('persistent engine requires private HOST database')
  if host_state_db is not None:
@@ -174,6 +178,10 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
  box_class,mind_class,app_factory=managed.managed_classes(official,enable_stock=False,**options)
  box=box_class(root,ctx) if toolbox_factory is None else toolbox_factory(box_class,root,ctx)
  if isolated_root is not None and Path(box.root).resolve()!=root:raise ValueError('isolated toolbox must use the same fixture root')
+ if 'referral_market' in auxiliary and options_override is None:
+  referral_module=load('verified_referral_service_route',bundle/'referral_service_host.py')
+  referral_invoke=referral_module.pinned_service(official,bundle,root,auxiliary['referral_market'],protected,lambda:box)
+  box_class.public_answer=referral_module.route_service(box_class.public_answer,referral_invoke)
  agent=json.loads(protected(root/'agent.json'));agent['llm']={'base':'market'}
  mind=mind_class(root,agent,_front.OneDecisionModel(model),box,ctx,['shop'])
  capture_args=(app_factory,root,NAME,mind,box,[ctx['shop_url']])
