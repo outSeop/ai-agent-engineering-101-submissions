@@ -1,3 +1,13 @@
+# 2026-12-07 소개 서비스 대시보드·대화 기록
+
+- engine release `82e6a6684c9968f97df16d51d0abbd4c83b527ca870b9552fe0cb9f9810d2571` (2026-12-07 06:03:06 KST). 금융 native는 전부 동일하며 소개 서비스 요청·응답의 마스킹 로그만 추가.
+- 대시보드 deploy/dashboard_referrals_v1 → 기존 outseop-market-dashboard.service / 8765. 원격 http://desktop-lhdopt6.tail69e2eb.ts.net:8766/r4#referrals.
+- 협력샵/소개/청구/검증 입금은 별도 누적 장부. 소개비를 상품 판매·순이익에 합산하지 말 것.
+- 일반 문의 상세 ‘실제 요청과 응답’, 소개 서비스 ‘대화 보기’ 지원. 기존 SDK Task fallback은 원문이 남은 부분만 보여주며 새 감사 로그와 중복 제거.
+- runtime/referral-service/conversations.jsonl은 마스킹된 append-only 원문. operator-probes.json은 운영자가 확인한 Task hash만 등록. 고객의 자칭 점검은 제외 근거가 아님.
+- 검증 시 실제 소개 대화0, 점검3, 협력샵/소개/청구/입금0. 광고는 계속 보류. 새 모집·포럼·timer 없음.
+- 기존 대화195/서명13/미정산8 및 DB·지갑·재고·매입·정책 보존. 상세 R4_REFERRAL_DASHBOARD_20261207.md, evidence/20261207-referral-dashboard/.
+
 # 2026-12-07 고객·재고 연결 파일럿
 
 - release `c25e9cf875c1a228136d7112ce1561cad6276f0cbd64e9e1c33b9356b1995f72` / engine18812 / 2026-12-07 05:36:07 KST. 상세: R4_REFERRAL_SERVICE_20261207.md.
