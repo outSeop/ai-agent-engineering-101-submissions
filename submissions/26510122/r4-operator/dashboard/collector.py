@@ -13,6 +13,8 @@ import sqlite3
 import sys
 import time
 import unicodedata
+from dialogue_privacy import text as dialogue_text
+from referral_dashboard import service_conversations,service_ledger,conversation_summary
 
 
 def event_id(ref):
@@ -273,6 +275,7 @@ class Collector:
         _, groups, customers, known, meta = data
         recovery_by_ref = {r["request_ref"]: r for r in recovery or []}
         requests, probes = [], []
+        conversations = {}
         for ref, customer in customers.items():
             at = customer.get("at", 0)
             if at < now - 7 * 86400 or at > now:
@@ -281,7 +284,15 @@ class Collector:
             if is_probe(ref, known, excluded):
                 probes.append(at)
                 continue
-            facts = classify(groups.get(ref, []))
+            trace_rows=groups.get(ref, [])
+            messages=[]
+            for row in trace_rows:
+                payload=row.get('payload',{})
+                if row.get('role')=='customer':messages.append({'role':'request','at':row.get('at'),'text':dialogue_text(payload.get('text','')),'data':None})
+                elif row.get('role')=='customer_received':messages.append({'role':'reply','at':row.get('at'),'text':dialogue_text(payload.get('reply','')),'data':None})
+            conversations[eid[:16]]={'id':eid[:16],'at':at,'messages':messages,'reply_available':any(m['role']=='reply' for m in messages),
+                                     'probe':False,'source':'customer_trace','coverage_note':'해당 문의의 실제 요청·응답 원문입니다. 금융 권리·서명·연락처는 가렸습니다.'}
+            facts = classify(trace_rows)
             event = events.get(eid)
             items = options.get(eid, [])
             conditions = constraints.get(eid, [])
@@ -297,9 +308,12 @@ class Collector:
             requests.append({"id": eid[:16], "at": at, "items": related, "constraints": conditions,
                              "recorded_outcome": event["outcome"] if event else None,
                              "demand_recorded": bool(event), "trial_eligible": bool(event and event["outcome"] == "no_match" and not conditions),
-                             "settlement_link": "recovery_code_settled" if linked else "unlinked", "recovery": benefit, **facts})
+                             "settlement_link": "recovery_code_settled" if linked else "unlinked", "recovery": benefit, "conversation_available":bool(messages), **facts})
         requests.sort(key=lambda r: r["at"], reverse=True)
-        return {"observed_at": now, "requests": requests, "probes": probes, "sales": sales, "recovery": recovery,
+        service_dialogues,dialogue_coverage,clocks=attempt('소개 대화',lambda:service_conversations(self.op,now,readonly),({}, {'available':False},{}))
+        referrals=attempt('소개 장부',lambda:service_ledger(self.prod,now,readonly,clocks),{'status':'unavailable','metrics':None,'partners':[],'rows':[],'note':'소개 장부를 읽지 못했습니다. 0건을 뜻하지 않습니다.'})
+        referrals.update(conversations=sorted([conversation_summary(r) for r in service_dialogues.values()],key=lambda r:r['at'],reverse=True),conversation_coverage=dialogue_coverage,advertising='on_hold')
+        return {"observed_at": now, "referrals":referrals,"_conversations":{"customer":conversations,"referral":service_dialogues}, "requests": requests, "probes": probes, "sales": sales, "recovery": recovery,
                 "offers": [{k: r.get(k) for k in ("sku", "name", "grade", "price_credits", "category_path", "expires_at")} for r in offers],
                 "inventory_at": context.get("observed_at"), "inventory_until": context.get("valid_until"),
                 "demand_at": summary.get("observed_at"), "demand_until": summary.get("valid_until"),
@@ -352,7 +366,7 @@ def project(snapshot, hours):
     return {"schema": "r4-dashboard.v1", "shop": "outseop-r4", "hours": hours,
             "observed_at": now, "current": current, "previous": previous, "requests": rows,
             "series": series, "demand": products[:30], "excluded_probes": sum(in_window(t, now - length, now) for t in snapshot["probes"]),
-            "service_recovery": recovery_metrics,
+            "service_recovery": recovery_metrics, "referrals":snapshot.get("referrals"),
             "coverage": {"parsed": sum(r["demand_recorded"] for r in rows), "total": len(rows),
                          "pending_parse": sum(not r["demand_recorded"] for r in rows),
                          "request_settlement_links": sum(r["settlement_link"] == "recovery_code_settled" for r in rows),

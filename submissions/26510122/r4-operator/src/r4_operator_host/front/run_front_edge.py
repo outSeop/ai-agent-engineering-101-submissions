@@ -181,7 +181,7 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
  if 'referral_market' in auxiliary and options_override is None:
   referral_module=load('verified_referral_service_route',bundle/'referral_service_host.py')
   referral_invoke=referral_module.pinned_service(official,bundle,root,auxiliary['referral_market'],protected,lambda:box)
-  box_class.public_answer=referral_module.route_service(box_class.public_answer,referral_invoke)
+  box_class.public_answer=referral_module.route_service(box_class.public_answer,referral_invoke,op/'runtime/referral-service/conversations.jsonl')
  agent=json.loads(protected(root/'agent.json'));agent['llm']={'base':'market'}
  mind=mind_class(root,agent,_front.OneDecisionModel(model),box,ctx,['shop'])
  capture_args=(app_factory,root,NAME,mind,box,[ctx['shop_url']])

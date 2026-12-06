@@ -226,12 +226,59 @@ function detail(r){
     nodes.push(node('div','detail-box',`이 문의에 발급한 할인권이 장부에서 연결됐습니다. 발급 ${date(benefit.issued_at)} · 사용 기한 ${date(benefit.expires_at)}. `+(r.settlement_link==='recovery_code_settled'?`해당 권리코드를 사용한 거래의 정산 ${date(benefit.settled)}, 할인 ${number(benefit.amount)}크레딧${benefit.status==='refunded'?' · 이후 환불 기록 있음':''}.`:benefit.amount!=null?`서명된 결제에 ${number(benefit.amount)}크레딧 할인 예약. 아직 정산은 확인되지 않았습니다.`:'아직 서명된 결제에 사용하지 않았습니다.')));
     nodes.push(node('p','detail-note','문의 → 할인권 → 결제 → 정산의 장부 연결입니다. 같은 실제 사람이나 가구라는 신원 인증을 뜻하지 않습니다.'));
   }else nodes.push(node('div','detail-box','미연결 · 이 문의와 같은 구매자의 정산을 직접 잇는 증거가 없습니다. 같은 상품이 팔렸다는 이유만으로 이 문의의 성과로 잡지 않습니다.'));
-  replace('detail-body',nodes);$('detail').showModal();
+  nodes.push(node('h3','','실제 요청과 응답'));const chat=node('div','conversation');nodes.push(chat);
+  replace('detail-body',nodes);$('detail').showModal();conversation(chat,'customer',r.id);
 }
+
+const referralActions={describe:'서비스 안내',partner:'협력샵 등록',offer:'견적 등록',discover:'견적 조회',introduce:'고객 소개',settle:'판매 확인·청구',paid:'소개비 입금 확인',status:'진행 상태 조회'};
+const referralStatuses={available:'안내 완료',offers:'견적 조회 완료',partner_accepted:'협력샵 등록',offer_listed:'견적 등록',introduced:'소개 완료',fee_invoiced:'소개비 청구',fee_received:'소개비 입금 확인',not_processed:'요청 미처리',service_unavailable:'서비스 확인 필요',TASK_STATE_COMPLETED:'응답 완료'};
+
+function renderReferrals(){
+  const r=state.referrals;
+  if(!r || r.status!=='ok'){
+    replace('referral-metrics',[node('div','empty',r?.note || '소개 서비스 장부를 아직 확인하지 못했어요.')]);
+    replace('referral-partners',[]);replace('referral-records',[]);replace('referral-conversation-rows',[]);
+    $('referral-accounting').textContent='확인할 수 없는 장부를 0건으로 표시하지 않습니다.';
+  }else{
+    const m=r.metrics;
+    const cards=[['등록 협력샵',m.registered_partners+'곳',`현재 유효 ${number(m.active_partners)}곳 · 살아 있는 견적 ${number(m.active_offers)}개`],
+      ['고객 소개',number(m.introduced)+'건','누적 소개 확인서'],
+      ['소개비 청구',number(m.invoiced_credits)+' 크레딧',`누적 ${number(m.invoices)}건 · 아직 입금 전 ${number(m.unpaid_credits)}크레딧`],
+      ['실제 소개비 입금',number(m.received_credits)+' 크레딧',`체인 검증 완료 ${number(m.received)}건`]];
+    replace('referral-metrics',cards.map(([label,value,note],i)=>{const card=node('article',`referral-metric ${i===3?'received':''}`);card.append(node('label','',label),node('strong','',value),node('small','',note));return card;}));
+    $('referral-accounting').textContent=r.note;
+    replace('referral-partners',r.partners.length?r.partners.map(p=>{const row=node('div','referral-record');row.append(node('strong','',p.shop),tag(p.active?'계약 유효':'계약 만료',p.active?'good':'warning'),node('small','',`견적 ${number(p.offers)}개 · 계약 기한 ${date(p.until)} KST`),node('small','',p.registered_at?`등록 확인 ${date(p.registered_at)}`:'등록 시각 미기록'));return row;}):[node('div','empty','등록된 협력샵이 아직 없어요. 가입·견적 등록 후 고객 연결이 시작됩니다.')] );
+    const labels={received:'소개비 입금 확인',invoiced:'청구 · 입금 전',introduced:'소개 · 판매 미확인',expired:'소개 기한 경과'};
+    replace('referral-records',r.rows.length?r.rows.slice(0,12).map(x=>{const row=node('div','referral-record');row.append(node('strong','',`${x.shop} · ${x.name}`),tag(labels[x.status]||x.status,x.payment_verified?'good':x.status==='invoiced'?'blue':''),node('small','',`${date(x.at)} 소개 · 청구액 ${x.fee_credits==null?'미청구':number(x.fee_credits)+'크레딧'}`));if(x.payment_verified)row.append(node('small','',x.received_at?`입금 확인 응답 ${date(x.received_at)}`:'입금 검증 완료 · 확인 시각 미기록'));return row;}):[node('div','empty','소개·청구·소개비 입금 기록이 아직 없어요.')] );
+  }
+  const conversations=(r?.conversations || []).filter(x=>timestamp(x.at)>=state.current.start*1000 && timestamp(x.at)<state.current.end*1000);
+  const actual=conversations.filter(x=>!x.probe),probes=conversations.filter(x=>x.probe),mode=$('referral-conversation-filter').value;
+  const visible=conversations.filter(x=>mode==='all'||(mode==='probe'?x.probe:!x.probe));
+  $('referral-conversation-note').textContent=`선택 기간 · 실제 ${actual.length}건 / 운영 점검 ${probes.length}건. 모의 fixture는 이 목록에서 읽지 않습니다.`;
+  replace('referral-conversation-rows',visible.slice(0,60).map(x=>{const row=node('tr');row.append(node('td','',date(x.at)),node('td','',referralActions[x.action]||x.action||'동작 미기록'),node('td','',referralStatuses[x.status]||x.status||'응답 미기록'));const kind=node('td');kind.append(tag(x.probe?'운영 점검':'실제 대화',x.probe?'':'blue'));row.append(kind);const action=node('td'),button=node('button','','대화 보기');button.type='button';button.addEventListener('click',()=>conversationDetail('referral',x.id,referralActions[x.action]||'소개 서비스 대화'));action.append(button);row.append(action);return row;}));
+  $('referral-conversation-empty').hidden=visible.length>0;
+  $('referral-conversation-empty').textContent=mode==='actual'?'선택한 기간에 실제 소개 서비스 대화가 없어요. 점검 대화는 필터를 바꾸면 볼 수 있습니다.':'선택한 구분에 남아 있는 대화가 없어요.';
+}
+
+let conversationVersion=0;
+async function conversation(container,kind,id){
+  const version=++conversationVersion;container.replaceChildren(node('div','empty','실제 요청·응답을 불러오는 중…'));
+  try{
+    const response=await fetch(`/api/r4/conversation?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`,{cache:'no-store',signal:AbortSignal.timeout(15000)});
+    if(!response.ok)throw new Error('대화 조회 실패');const d=await response.json();
+    if(version!==conversationVersion||!container.isConnected||!$('detail').open)return;
+    const elements=[node('p','detail-note',d.coverage_note||'남아 있는 실제 대화 기록입니다.')];
+    if(d.probe)elements.push(tag('운영 점검 · 실제 거래 성과에서 제외','warning'));
+    for(const m of d.messages||[]){const bubble=node('article',`conversation-message ${m.role==='reply'?'reply':'request'}`),head=node('div','conversation-label',m.role==='reply'?'outseop-r4 응답':'상대 요청');if(m.at)head.append(node('small','',date(m.at)+' KST'));bubble.append(head);if(m.text)bubble.append(node('p','conversation-text',m.text));if(m.data!=null){const more=node('details','conversation-data'),summary=node('summary','','함께 전달된 구조화 데이터');more.append(summary,node('pre','',JSON.stringify(m.data,null,2)));bubble.append(more);}elements.push(bubble);}
+    if(!d.reply_available)elements.push(node('p','detail-note','전달된 최종 응답 기록은 아직 없어요. 응답을 만들어 채우지 않습니다.'));
+    container.replaceChildren(...elements);
+  }catch(error){if(version===conversationVersion&&container.isConnected)container.replaceChildren(node('div','empty','보존된 대화를 불러오지 못했어요. 잠시 후 다시 열어 주세요.'));}
+}
+function conversationDetail(kind,id,title){$('detail-title').textContent=title;const body=node('div');replace('detail-body',[body]);$('detail').showModal();conversation(body,kind,id);}
 
 function render(){
   replace('metrics',[metric('실제 문의','requests','건','↗'),metric('상품 제안','offered','건','▦'),metric('결제서 발급','checkout_rows','건','▤'),metric('정산 완료','settled','건','✓')]);
-  renderChart();renderCauses();renderFunnel();renderRecovery();renderFunds();renderQuality();renderRequests();renderDemand();
+  renderChart();renderCauses();renderFunnel();renderRecovery();renderReferrals();renderFunds();renderQuality();renderRequests();renderDemand();
   const staleInventory=timestamp(state.inventory_until)<Date.now();
   const staleFinance=!state.finance_at || Date.now()/1000-state.finance_at>900;
   const warnings=[...(state.errors.length?[`읽지 못한 소스: ${state.errors.join(', ')}.`]:[]),...(staleInventory?['공개 재고 스냅샷이 만료됐습니다. 현재 재고로 확정하지 마세요.']:[]),...(staleFinance?['마지막 매입 판단이 15분 이상 지났거나 기록이 없습니다. 매입 여력은 현재 값으로 확정할 수 없습니다.']:[])];
@@ -255,6 +302,7 @@ async function load(){
     $('connection').textContent='연결 확인 필요';$('connection').classList.add('warning');
   }finally{fetching=false;$('refresh').disabled=false;$('refresh').removeAttribute('aria-busy');if($('hours').value!==hours)load();}
 }
+$('referral-conversation-filter').addEventListener('change',()=>{if(state)renderReferrals();});
 $('hours').addEventListener('change',()=>{shown=15;load();});
 $('refresh').addEventListener('click',load);
 $('search').addEventListener('input',()=>{shown=15;renderRequests();});

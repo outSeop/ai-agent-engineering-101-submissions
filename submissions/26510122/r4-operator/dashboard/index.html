@@ -13,6 +13,7 @@
     <a class="brand" href="/r4" aria-label="outseop-r4 처음으로">o<span>r4</span></a>
     <a href="#overview" class="rail-link active">◫<span>거래 흐름</span></a>
     <a href="#requests" class="rail-link">↗<span>문의 기록</span></a>
+    <a href="#referrals" class="rail-link">⇄<span>소개 서비스</span></a>
     <a href="#demand" class="rail-link">▦<span>수요·재고</span></a>
     <a href="/operations.html" class="rail-link legacy">↗<span>기존 R3</span></a>
     <div class="rail-foot"><i></i> LOCAL<br><span>읽기 전용</span></div>
@@ -32,6 +33,17 @@
     </section>
     <section class="panel funnel-panel"><div class="panel-head"><h2>거래 단계</h2><span class="small muted">점검 문의 제외</span></div><div class="funnel" id="funnel"></div><p class="footnote">앞의 세 단계는 선택한 기간에 시작된 문의 기준입니다. 결제서와 정산은 각 장부의 발생 시각 기준이며, 동일 고객의 전환율을 뜻하지 않습니다.</p></section>
     <section class="panel funnel-panel"><div class="panel-head"><div><p class="eyebrow">RETURN VISIT BENEFIT</p><h2>재고를 못 안내한 고객의 재방문 할인</h2></div><span class="small muted">1% · 최대 1,000크레딧 · 7일</span></div><div id="recovery-metrics" class="funnel"></div><p class="footnote">발급·정산 사용은 선택 기간 기준, 미사용·결제 대기는 현재 전체 기준입니다. 원가 하한을 지키며 대기할인·기존 마일리지와 함께 적용합니다. 비공개 권리코드로 확인하며, 사용액은 순이익이 아닙니다.</p></section>
+    <section id="referrals" class="panel referrals-panel">
+      <div class="panel-head"><div><p class="eyebrow">PARTNER REFERRALS</p><h2>고객·재고 연결 서비스</h2></div><span class="tag">광고 보류</span></div>
+      <p class="referral-intro">협력샵 등록부터 소개, 청구, 실제 소개비 입금까지 따로 확인해요.</p>
+      <div id="referral-metrics" class="referral-metrics"></div>
+      <p id="referral-accounting" class="footnote"></p>
+      <div class="referral-split"><div><h3>등록 협력샵</h3><div id="referral-partners"></div></div><div><h3>최근 소개·청구·입금</h3><div id="referral-records"></div></div></div>
+      <div class="panel-head conversation-head"><div><h3>실제 오간 소개 서비스 대화</h3><p id="referral-conversation-note" class="small muted"></p></div><label><span class="sr-only">소개 대화 구분</span><select id="referral-conversation-filter"><option value="actual">실제 대화</option><option value="all">점검 포함</option><option value="probe">점검만</option></select></label></div>
+      <div class="table-wrap"><table><thead><tr><th>기록 시각</th><th>요청</th><th>응답 결과</th><th>구분</th><th></th></tr></thead><tbody id="referral-conversation-rows"></tbody></table></div>
+      <div id="referral-conversation-empty" class="empty"></div>
+      <p class="footnote">등록·소개·청구·입금은 누적 장부 기준이며 위의 기간 선택과 별도입니다. 대화 목록은 선택 기간 기준이고, 점검은 실제 대화에서 제외합니다. 입금액은 순이익이나 상품 매출이 아닙니다.</p>
+    </section>
     <section class="two-col finance-grid">
       <article class="panel funds"><div class="panel-head"><div><p class="eyebrow">PURCHASING CAPACITY</p><h2>찾는 상품을 살 여력이 있나</h2></div><span id="finance-age" class="small muted"></span></div><div id="funds"></div><p class="footnote">매입 에이전트가 마지막으로 기록한 판단값입니다. 보관료·장래 비용을 포함한 준비금이며, 이 화면에서 매입하거나 자금을 움직이지 않습니다.</p></article>
       <article class="panel quality"><div class="panel-head"><div><p class="eyebrow">EVIDENCE COVERAGE</p><h2>얼마나 연결해서 볼 수 있나</h2></div></div><div id="quality"></div><p class="footnote">고객 수가 아닌 문의 건수입니다. 요청어가 같은 매입은 ‘연결 후보’로만 표시하고, 같은 고객의 구매인지 확인되지 않으면 미연결로 둡니다.</p></article>

@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import time
+import secrets
 
 SCHEMA="r4.referral.v1"
 FILES={"logic.py","test.py","permission.yml","forge.json"}
@@ -44,10 +46,33 @@ def pinned_service(official,bundle,root,record,read_input,toolbox):
     return invoke
 
 
-def route_service(original,invoke):
+def route_service(original,invoke,audit_path=None):
     def public_answer(self,args):
         if service_request(args.get("data")):
-            return {"ok":True,"result":invoke(args["data"])}
+            began=time.time()
+            result=invoke(args["data"])
+            if audit_path is not None:
+                try:
+                    from dialogue_privacy import text as private_text,data as private_data
+                    payload=args['data']['payload'];answer=result.get('data',{})
+                    reference=payload.get('referral_id') or answer.get('referral_id')
+                    record={'schema':'r4.referral.audit.v1','id':secrets.token_hex(16),
+                            'task_key':sha256(str(args.get('task_id','')).encode()).hexdigest(),
+                            'at':began,'finished_at':time.time(),'action':payload.get('action'),
+                            'actor_key':sha256(str(payload.get('actor','')).lower().encode()).hexdigest(),
+                            'referral_key':sha256(str(reference).encode()).hexdigest() if reference else None,
+                            'request_text':private_text(args.get('text','')),'request_data':private_data(args['data']),
+                            'response_text':private_text(result.get('reply','')),'response_data':private_data(answer),
+                            'status':answer.get('status'),'source':'live_host'}
+                    path=Path(audit_path);path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                    fd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_APPEND|os.O_NOFOLLOW,0o600)
+                    with os.fdopen(fd,'w') as output:
+                        info=os.fstat(output.fileno())
+                        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:raise ValueError('unprotected referral audit')
+                        output.write(json.dumps(record,ensure_ascii=False,allow_nan=False)+'\n')
+                except (OSError,ValueError,TypeError,KeyError,ImportError):
+                    self.referral_audit_failed=True
+            return {"ok":True,"result":result}
         return original(self,args)
     return public_answer
 

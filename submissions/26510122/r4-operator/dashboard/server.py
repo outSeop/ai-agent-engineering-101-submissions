@@ -2,6 +2,7 @@
 import argparse
 import importlib.util
 import json
+import re
 from pathlib import Path
 import sys
 import threading
@@ -47,12 +48,24 @@ def make_handler(operator, legacy_runtime, remote_hosts=()):
     class Handler(legacy.Handler):
         def do_GET(self):
             route = urlparse(self.path)
-            if not (route.path.startswith("/r4") or route.path == "/api/r4/tracking"):
+            if not (route.path.startswith("/r4") or route.path in {"/api/r4/tracking","/api/r4/conversation"}):
                 return super().do_GET()
             if not allowed_request(self.headers.get("Host", ""), self.headers.get("Origin"),
                                    self.headers.get("Sec-Fetch-Site"), allowed_hosts):
                 return self.send_error(403)
-            if route.path == "/api/r4/tracking":
+            if route.path == "/api/r4/conversation":
+                query=parse_qs(route.query);kind=query.get('kind',['customer'])[0];ident=query.get('id',[''])[0]
+                if kind not in {'customer','referral'} or not re.fullmatch('[a-f0-9]{16}|[a-f0-9]{32}',ident):return self.send_error(400)
+                try:
+                    with lock:
+                        if cache['data'] is None or time.monotonic()-cache['at']>=30:
+                            cache['data']=collector.collect();cache['at']=time.monotonic()
+                        dialogue=cache['data'].get('_conversations',{}).get(kind,{}).get(ident)
+                    if dialogue is None:return self.send_error(404,'Conversation not available')
+                    payload=json.dumps({'schema':'r4-conversation.v1',**dialogue},ensure_ascii=False,allow_nan=False).encode()
+                    mime='application/json; charset=utf-8'
+                except Exception:return self.send_error(503,'Conversation unavailable')
+            elif route.path == "/api/r4/tracking":
                 try:
                     hours = int(parse_qs(route.query).get("hours", ["24"])[0])
                     if hours not in ALLOWED_HOURS:

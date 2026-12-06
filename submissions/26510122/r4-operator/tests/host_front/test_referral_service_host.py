@@ -12,6 +12,16 @@ class Tests(unittest.TestCase):
   for data in [None,{'schema':'r4.referral.v1'}, {'payload':{'schema':'other'}}]:route(None,{'data':data})
   result=route(None,{'data':{'payload':{'schema':'r4.referral.v1','action':'describe'}}})
   self.assertEqual(calls,['customer']*3+['service']);self.assertEqual(result['result']['data']['status'],'available')
+ def test_live_audit_masks_secrets_without_changing_the_service_result(self):
+  import sys
+  sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'dashboard'))
+  expected={'reply':'고객·재고 연결 서비스: available','data':{'status':'available'}}
+  route=route_service(lambda *a:None,lambda data:expected)
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d)/'audit.jsonl'
+   route=route_service(lambda *a:None,lambda data:expected,p)
+   result=route(type('Box',(),{})(),{'task_id':'internal-task','text':'권리코드 '+'x'*43,'data':{'payload':{'schema':'r4.referral.v1','action':'describe'},'signature':'secret'}})
+   self.assertIs(result['result'],expected);audit=json.loads(p.read_text());self.assertNotIn('secret',p.read_text());self.assertNotIn('x'*43,p.read_text());self.assertEqual(audit['action'],'describe');self.assertEqual(p.stat().st_mode&0o777,0o600)
  def test_selection_is_removed_without_inventing_a_decision(self):
   raw,selected=extract_selection('{"a":"hold","ref":[0,"alternative"]}')
   self.assertEqual(json.loads(raw),{'a':'hold'});self.assertEqual(selected,[0,'alternative'])
