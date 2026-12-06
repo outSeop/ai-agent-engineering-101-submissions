@@ -1,3 +1,14 @@
+# 2026-12-07 고객·재고 연결 파일럿
+
+- release `c25e9cf875c1a228136d7112ce1561cad6276f0cbd64e9e1c33b9356b1995f72` / engine18812 / 2026-12-07 05:36:07 KST. 상세: R4_REFERRAL_SERVICE_20261207.md.
+- 새 native referral_market2만 추가. 기존 금융 native·정책·지갑·재고·매입은 보존.
+- typed A2A schema r4.referral.v1. 서명 계약·견적·고객 opt-in→소개→시장 정산 대조→별도 소개비 입금 검증. 1%, 최대1,000. sign만 허용하며 pay/sign_jwt 없음.
+- 고객 모델은 여전히 1회. 로컬의 살아 있는 협력샵 견적을 별도 참고로만 선택. 원문 대화/개인 프로필을 보내지 않음.
+- 새 DB: round-4/state/r4-referrals/referrals.sqlite3. 본점 상품 판매와 서비스 입금을 합산하지 말 것.
+- 기존 GetTask193/서명13/미정산8 보존. 공개 describe·로컬 discover probe 성공. 실제 파트너·서비스 입금0.
+- 다른 샵에 메시지·홍보를 보내지 않았고 기존 공개 카드도 그대로. 파트너 참가·지불 의사는 미확인. sealed 판매, 만료 소개 갱신, 판매 환불에 따른 소개료 자동 상계는 미지원.
+- 새 timer/port/proxy 없음. R3와 꺼 둔 예약 작업을 켜지 말 것.
+
 # 2026-12-07 용도 대안·C 1% 추가 할인
 
 - 운영 릴리스: `cc5fb2640ac70327b16884fcb09b1f9afb21b731d756a0ee29a19696e7e74fd9` (engine 18812, 2026-12-07 04:28:35 KST).
