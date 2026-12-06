@@ -26,6 +26,20 @@ class InventoryRoleTests(unittest.TestCase):
  def test_unknown_search_falls_back_to_all_inventory(self):
   selected,scope=InventoryCandidates(self.path).select('볼링공',self.rows)
   self.assertEqual(selected,self.rows);self.assertTrue(scope['complete'])
+ def test_compound_title_alternative_survives_a_different_primary_group(self):
+  bar=dict(self.rows[2],sku='G00000005',name='가상 원데이그래놀라 초코바 10개세트X3',grade='C')
+  nuts=dict(self.rows[0],sku='G00000006',name='가상 한줌견과 100봉')
+  with open_index(self.path,write=True) as db:
+   for row,label in [(bar,'sweets'),(nuts,'nuts')]:
+    path=['가상 분류'];db.execute('INSERT INTO item VALUES (?,?,?,?,?,?,?)',(row['sku'],fingerprint(row['sku'],row['name'],path),row['name'],json.dumps(path),label,1,VERSION))
+  rows=self.rows+[bar,nuts]
+  selected,scope=InventoryCandidates(self.path).select('견과류 정보와 그래놀라 대안도 보여 주세요',rows)
+  self.assertIn(bar,selected);self.assertIn(nuts,selected)
+  self.assertIs(next(row for row in selected if row['sku']==bar['sku']),bar)
+  excluded,_=InventoryCandidates(self.path).select('견과류만, 그래놀라는 제외',rows)
+  self.assertIn(bar,excluded)  # The customer model interprets the exclusion.
+  self.assertFalse(scope['complete'])
+
  def test_missing_index_falls_back_without_external_model(self):
   selected,_=InventoryCandidates(self.path.with_name('absent.sqlite3')).select('생수',self.rows)
   self.assertEqual(selected,self.rows)

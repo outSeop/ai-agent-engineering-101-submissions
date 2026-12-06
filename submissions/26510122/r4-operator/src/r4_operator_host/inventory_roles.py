@@ -20,7 +20,7 @@ TAXONOMY={
  'tea':('식품/음료/차','보리차 둥굴레차 차류'),
  'coffee':('식품/음료/커피','커피 원두 드립백'),
  'other_drink':('식품/음료/기타','음료 주스 우유 두유 코코아'),
- 'snacks':('식품/간식/과자','과자 쿠키 스낵 버터링 간식'),
+ 'snacks':('식품/간식/과자','과자 쿠키 스낵 버터링 간식 그래놀라 에너지바 초코바 크런치바'),
  'sweets':('식품/간식/초콜릿','초콜릿 초코 캔디 사탕 젤리'),
  'bakery':('식품/간식/빵','빵 케이크 샌드위치 치즈샌드'),
  'cereal':('식품/곡물/시리얼','시리얼 아침식사 콘푸레이크'),
@@ -119,6 +119,7 @@ class InventoryCandidates:
     records={r[0]:r for r in db.execute('SELECT sku,fingerprint,name,path,label,version FROM item')}
   except (OSError,ValueError,sqlite3.Error):return rows,{'mode':'full_fallback','reason':'index_unavailable','complete':True}
   query=normalized(text);matched=[];groups=defaultdict(list);unindexed=[];pinned=[]
+  aliases={term for _,words in TAXONOMY.values() for term in words.split() if len(term)>=2}
   for row in rows:
    sku=row['sku'];record=records.get(sku)
    explicit=normalized(sku) in query or sku in focus
@@ -132,6 +133,10 @@ class InventoryCandidates:
    terms=set(TAXONOMY[label][1].split())|set(TAXONOMY[label][0].split('/'))|set(path)
    # Product-title tokens support exact brand/name lookup; no intent or unit parsing.
    terms.update(re.findall(r'[가-힣A-Za-z]{2,}',record[2]))
+   # Literal aliases inside compound titles remain candidates across model labels.
+   # This does not infer intent, suitability, packaging, quantities or consent.
+   title=normalized(record[2])
+   terms.update(term for term in aliases if normalized(term) in title)
    hits=[t for t in terms if len(t)>=2 and normalized(t) in query]
    if hits:
     groups[label].append((sum(len(t) for t in hits),sku,row));matched.extend(hits)

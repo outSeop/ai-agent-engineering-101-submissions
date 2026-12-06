@@ -81,6 +81,20 @@ class TypedCheckoutTests(unittest.TestCase):
         self.assertEqual(model.calls, 1)
         return answer, tool
 
+    def test_held_followup_keeps_proof_hold_and_clarifies_public_price_without_reasking_sku(self):
+        d=decision("hold")|{"assent_span":None,"target":{"kind":"product","sku":None,"label":"그 상품"}}
+        fact={"sku":ROW["sku"],"public_offer_price_credits":4500,"current_stock":True}
+        original={"reply":"개별 포장 미확인. 구매를 원하시면 G00000001를 지정해 주세요.",
+                  "data":{"reason":"model_hold","payment_request":{"status":"not_issued"},
+                          "verified_facts":[fact],"condition_report":[{"kind":"individual_wrap","status":"unknown"}]}}
+        answer,_=self.run_choice(d,"그 상품 포장과 가격 확인 부탁해요",target_skus=(ROW["sku"],),native_result=original)
+        self.assertEqual(answer["data"],original["data"])
+        self.assertNotIn("지정해 주세요",answer["reply"])
+        self.assertIn("4,500",answer["reply"])
+        self.assertIn("혜택 적용 전",answer["reply"])
+        self.assertIn("개별 포장 미확인",answer["reply"])
+        self.assertIn("확정된 것은 아닙니다",answer["reply"])
+
     def test_no_match_reply_distinguishes_partial_scope_from_a_lookup_failure(self):
         class Partial:
             def select(self,text,rows,**kwargs):return rows[:1],{"mode":"indexed_candidates","complete":False}
