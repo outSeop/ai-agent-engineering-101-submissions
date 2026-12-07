@@ -109,7 +109,7 @@ def typed_decision(raw, text, rows):
         if not isinstance(sku, str) or not SKU.fullmatch(sku) or label is not None or sku.casefold() not in text.casefold():
             raise ValueError("unbound exact target")
     elif kind == "product":
-        if sku is not None or not literal(text, label) or not 2 <= len(label) <= 120 or not label.isprintable():
+        if sku is not None or not literal(text, label) or not 1 <= len(label) <= 120 or not label.isprintable():
             raise ValueError("unbound product target")
     elif kind != "none" or sku is not None or label is not None:
         raise ValueError("invalid target")

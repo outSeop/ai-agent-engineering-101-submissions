@@ -81,6 +81,14 @@ class TypedCheckoutTests(unittest.TestCase):
         self.assertEqual(model.calls, 1)
         return answer, tool
 
+    def test_single_character_product_span_is_valid_but_empty_or_unbound_is_not(self):
+        d=decision('hold');d['item']=None;d['assent_span']=None;d['target']={'kind':'product','sku':None,'label':'차'}
+        parsed,_=typed_decision(json.dumps(d,ensure_ascii=False),'차 재고만 알려주세요',[ROW])
+        self.assertEqual(parsed['target']['label'],'차')
+        for invalid in ['', '물', '차\n']:
+            d['target']['label']=invalid
+            with self.assertRaises(ValueError):typed_decision(json.dumps(d,ensure_ascii=False),'차 재고만 알려주세요',[ROW])
+
     def test_issued_checkout_keeps_extra_model_chosen_inventory_separate_from_payment(self):
         extra=dict(ROW,sku="G00000002",name="합성 차 200g",price_credits=3500,min_price_credits=3000)
         d=decision();d["info_items"].append({k:extra[k] for k in ("sku","grade","price_credits")}|{"relation":"match"})
