@@ -6,7 +6,7 @@ import httpx
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 
 MARKET='https://market.ourolabs.ai';NAME='outseop-r4'
-SHARED={'dispatcher.py':'84e0eca3a0211e80772ed78f2ba3c166902ba0125577e7153b06cc5bb13de0cd','worker_bootstrap.py':'083e127a2e08aa17949aaa808e61b859cee988389afc2073a6aa1b39de612514','refund_admin.py':'d1d5026ceef7f5f9b2e63a81c3c56f459cd708e1d0fd75c560171614520ce80d'}
+SHARED={'dispatcher.py':'84e0eca3a0211e80772ed78f2ba3c166902ba0125577e7153b06cc5bb13de0cd','worker_bootstrap.py':'26f1c16448a080ff7085511eae5ce45ef8e9e81fd99bf16ecf54aa579278d0ae','refund_admin.py':'d1d5026ceef7f5f9b2e63a81c3c56f459cd708e1d0fd75c560171614520ce80d'}
 def protected(path,maximum=4*1024*1024):
  path=Path(path);item=path.lstat()
  if path.resolve(strict=True)!=path or not stat.S_ISREG(item.st_mode) or item.st_uid!=os.getuid() or item.st_nlink!=1 or item.st_mode&0o022 or item.st_size>maximum:raise ValueError('unprotected edge input')

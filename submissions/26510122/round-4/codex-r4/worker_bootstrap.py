@@ -53,8 +53,14 @@ def market_class(original, root):
                 raise shop.Unavailable("unexpected managed shop wallet or identity")
             # Recheck the public registry immediately before the official POST.
             # The market does not offer an atomic existing-only join.
-            registered_party()
-            result = super().join(role, name, key, url, tries=1)
+            try:
+                registered_party()
+                result = super().join(role, name, key, url, tries=1)
+            except httpx.HTTPError:
+                # The unchanged kit catches SystemExit on periodic rejoin. A
+                # transient registry/TLS failure must not kill the listener.
+                # Verification still fails closed: no unchecked join or token.
+                raise SystemExit("Existing-shop registry temporarily unavailable; retry on next refresh") from None
             if result.get("name") != shop.SHOP or result.get("role") != "shop" or result.get("round") != 4:
                 raise shop.Unavailable("market returned an unexpected party")
             try:

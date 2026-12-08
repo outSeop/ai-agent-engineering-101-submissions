@@ -192,13 +192,13 @@ def load_catalogue_options(operator,root,official,*,check):
 
 
 
-COLD_STOCK_OVERLAY_SHA = "838d774d87cbb7f6800345dd5f75debee47a2707def7cb9e2c1e19474c9baf67"
+COLD_STOCK_OVERLAY_SHA = "a8a620c12961ee5a058367bbbbf48fe2c944d2c5c7367241f563709f1abe94a5"
 
 
 def load_cold_stock_overlay(operator, root, official):
     from types import ModuleType
 
-    folder = operator / "deploy/main_cold_stock_admission_v1"
+    folder = operator / "deploy/main_cold_stock_admission_v2"
     raw = protected_native(folder / "MANIFEST.json")
     if hashlib.sha256(raw).hexdigest() != COLD_STOCK_OVERLAY_SHA:
         raise RuntimeError("cold stock overlay manifest changed")
@@ -225,11 +225,11 @@ def load_cold_stock_overlay(operator, root, official):
 
     def forum_validator(box, tool):
         path = root / "tools/forum_marketing"
-        if Path(box.root) != root or Path(tool["dir"]) != path or tool.get("version") != 15:
+        if Path(box.root) != root or Path(tool["dir"]) != path or tool.get("version") != 18:
             return False
-        files = {name: protected_native(path / name) for name in manifest["forum15"]}
+        files = {name: protected_native(path / name) for name in manifest["forum18"]}
         observed = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-        if observed != manifest["forum15"]:
+        if observed != manifest["forum18"]:
             return False
         permission = official.forge_runner.parse_permission(files["permission.yml"].decode())["permission"]
         return permission == tool["perm"] == {
