@@ -1,3 +1,13 @@
+# 2026-12-08 본체 종료 복구
+
+- 현재 engine/router release `1b08c0f7636530a97308c49233d97c0f72da5765a90adb43c3d3bd553df45384`. 기존 포트18812/18811. 본체/worker/engine/router active, 내부·외부 카드200.
+- 현재 공개 주소 https://perception-leading-priorities-nearest.trycloudflare.com. outseop-r4·기존 지갑 동일. 이전 stable-leu-below-the 주소는 만료됐다.
+- 18:02 정기 재등록의 TLS ConnectTimeout이 SDK 밖으로 나가 본체 종료. 재시작은 forum15 고정 verifier가 실제 forum18을 거부해 실패. main_cold_stock_admission_v2의 정확한18/해시 검증과 재등록 HTTPError의 SDK 재시도 변환으로 수정.
+- 변경한 worker_bootstrap 관리 코드 SHA를 front에 다시 고정했다. 금융 dispatcher/refund/native와 처분가/혜택/환불 동일.
+- 기존 GetTask233/233 SHA동일. 옛 메모리/URL 의존45건은 저장 사본으로 GetTask 읽기만 복구. authenticated header에는 fallback없고, SEND/CANCEL/결제 재생0.
+- DB·지갑·agent·10% 처분 프로필·서명13·미정산8·정산4 유지. 새timer/포트/지갑/운영시험거래0. R3/중단 예약 계속 중단. 소개 모집 광고 보류.
+- 상세 R4_MAIN_RECOVERY_20261208.md, evidence/20261208-main-recovery/. 다음 native 교체는 본체 실제 cold check도 필수.
+
 # 2026-12-08 잔여 재고 처분 판매
 
 - 현재 release `85973ae7af8b4ac49bd91cb88df14ed3a516718333ff245a296408ca085f2777`, engine18812. native a2a_info17/conditional_checkout13/forum_marketing18.

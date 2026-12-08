@@ -17,7 +17,7 @@ from task_state import RouteConflict,UnsafeTaskState
 import tempfile
 import time
 import httpx
-from google.protobuf.json_format import ParseDict
+from google.protobuf.json_format import ParseDict,MessageToDict
 from a2a.types import Task
 
 HOP={b'connection',b'keep-alive',b'proxy-authenticate',b'proxy-authorization',b'te',b'trailer',b'transfer-encoding',b'upgrade',b'content-length',b'content-encoding'}
@@ -189,6 +189,18 @@ class FlatRouter:
             self.misses[key]=self.clock()+10;self.misses.move_to_end(key)
             while len(self.misses)>256:self.misses.popitem(last=False)
             return None
+    async def archived_get(self,task_id,owner,scope,rpc_id):
+        # Historical read only. Never resume, cancel or reissue a cached task.
+        if any(k.lower() in {b'authorization',b'cookie'} for k,_ in scope.get('headers',[])):
+            return None
+        snapshot=await asyncio.to_thread(self.db.get_legacy_snapshot,task_id,'')
+        if snapshot is None or snapshot.owner_port!=owner:return None
+        task=snapshot.task
+        if task.id!=task_id:raise OwnerUnavailable('archived task identity mismatch')
+        value={'jsonrpc':'2.0','id':rpc_id,'result':MessageToDict(task)}
+        self.record('archived_get_task',owner_port=owner)
+        return Reply(200,[(b'content-type',b'application/json'),(b'x-r4-task-snapshot',b'archived')],json.dumps(value,ensure_ascii=False).encode())
+
     async def dispatch(self,scope,body,payload):
         method=payload.get('method') if isinstance(payload,dict) else None
         rpc_id=payload.get('id') if isinstance(payload,dict) else None
@@ -208,7 +220,22 @@ class FlatRouter:
         port=self.worker if owner=='current' else owner
         if owner=='current':self.active_current+=1;self.publish_status()
         try:
-            response=await self.client.request(port,scope,body)
+            try:
+                response=await self.client.request(port,scope,body)
+            except (httpx.HTTPError,OSError):
+                if task and owner!='current' and method in GET:
+                    archived=await self.archived_get(task,owner,scope,rpc_id)
+                    if archived is not None:return archived
+                raise
+            if task and owner!='current' and method in GET:
+                try:
+                    value=decode(response.body)
+                    error=value.get('error',{}) if isinstance(value,dict) else {}
+                    missing=response.status==200 and isinstance(error,dict) and error.get('code')==-32001
+                except (ValueError,TypeError):missing=False
+                if response.status>=500 or missing:
+                    archived=await self.archived_get(task,owner,scope,rpc_id)
+                    if archived is not None:return archived
             if response.status==200 and scope['method']=='POST':
                 try:task_result=native_task(decode(response.body))
                 except (ValueError,TypeError):task_result=None

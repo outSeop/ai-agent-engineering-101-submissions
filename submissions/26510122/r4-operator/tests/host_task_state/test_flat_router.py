@@ -35,6 +35,35 @@ class FlatRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.path=Path(self.tmp.name)/'state.sqlite3';self.db=TaskStateDB(self.path);self.client=Client(self.db)
         self.router=FlatRouter(self.db,worker_port=18812,legacy_ports=range(18805,18811),client=self.client)
     async def call(self,obj,router=None):return await (router or self.router).dispatch(scope(),json.dumps(obj).encode(),obj)
+    async def test_archived_legacy_read_survives_owner_restart_without_replaying_writes(self):
+        t=task('legacy-restarted-owner');self.db.save_legacy_snapshot(t.id,t.SerializeToString(),18805)
+        # Native owner is alive but its old in-memory task store is empty.
+        result=await self.call(rpc('GetTask',t.id))
+        self.assertEqual(json.loads(result.body)['result'],MessageToDict(t))
+        self.assertIn((b'x-r4-task-snapshot',b'archived'),result.headers)
+        # A continuation is sent exactly once to the original owner, never to current.
+        self.client.down.add(18805)
+        result=await self.call(rpc('SendMessage',t.id))
+        self.assertEqual(result.status,503)
+        self.assertNotIn((b'x-r4-task-snapshot',b'archived'),result.headers)
+        self.assertEqual(self.client.calls,[(18805,'GetTask'),(18805,'SendMessage')])
+
+    async def test_archived_read_preserves_owner_permission_and_protocol_errors(self):
+        from unittest.mock import AsyncMock,patch
+        t=task('legacy-explicit-denial');self.db.save_legacy_snapshot(t.id,t.SerializeToString(),18805)
+        for denied in (Reply(403,[],b'{"error":"forbidden"}'),Reply(200,[],b'{"error":{"code":-32602,"message":"invalid params"}}')):
+            with patch.object(self.client,'request',new=AsyncMock(return_value=denied)):
+                result=await self.call(rpc('GetTask',t.id))
+                self.assertIs(result,denied)
+                self.assertNotIn((b'x-r4-task-snapshot',b'archived'),result.headers)
+
+    async def test_archived_read_does_not_cross_authenticated_transport_scope(self):
+        t=task('legacy-private-scope');self.db.save_legacy_snapshot(t.id,t.SerializeToString(),18805)
+        request=rpc('GetTask',t.id);request_scope=scope();request_scope['headers'].append((b'authorization',b'fixture-private-context'))
+        result=await self.router.dispatch(request_scope,json.dumps(request).encode(),request)
+        self.assertIn('error',json.loads(result.body))
+        self.assertNotIn((b'x-r4-task-snapshot',b'archived'),result.headers)
+
     async def test_known_lower_owner_bypasses_dead_middle_and_mapping_survives_restart(self):
         t=task('legacy-lower-task');self.db.save_legacy_snapshot(t.id,t.SerializeToString(),18805);self.client.tasks[18805,t.id]=t;self.client.down.add(18806)
         result=await self.call(rpc('GetTask',t.id));self.assertEqual(result.status,200);self.assertEqual(self.client.calls,[(18805,'GetTask')])
