@@ -1,3 +1,14 @@
+# 2026-12-08 잔여 재고 처분 판매
+
+- 현재 release `85973ae7af8b4ac49bd91cb88df14ed3a516718333ff245a296408ca085f2777`, engine18812. native a2a_info17/conditional_checkout13/forum_marketing18.
+- 사용자 지시로 남은 A/B/C 모두 원가10%+필수 비용·마일리지 충당. c-clearance-profile.json schema=r4-inventory-liquidation.v1, enabled=true, cost_recovery_bps=1000. 기존 원가 하한은 이번 범위에서 완화.
+- 쌀10kg C 9,585→2,565, 혼합곡2kg C 1,954→772, G7커피믹스100개 B 30,510→3,217. 표시가 합계 약167만→38.5만은 매출이 아님.
+- 셀러 수업 모델이 임박 C쌀을 골라 실제 포럼141345 게시 확인. 광고45초/전체110초/모델1회. 고객 문의 예산 그대로. 소개 모집 광고는 보류.
+- DB·지갑·재고·매입·기존 대화233·서명13·미정산8·혜택/환불 보존. 원 본체/worker 유지, 새timer/포트/매입/운영시험송금0.
+- 시작 검증 실패 자동 복귀·staging 충돌 보존. 최종 실제 assemble smoke/SDK forge/HOST127/ASGI3+기존기대실패1/실제수업모델 합성 C·B 서명2건 통과. 실제 신규 정산0.
+- 공개 카드도 수업 모델1회 재선택·native apply로 새 처분가 반영, 외부200 확인.
+- 최신 가격 reader v11, 카드 v5(독립 모델1회/60초). 상세 R4_INVENTORY_FIRE_SALE_20261208.md, evidence/20261208-inventory-fire-sale/.
+
 # 2026-12-07 한 글자 상품 구절 허용
 
 - 현재 release `c4c83d43ae7c86d328e8bc43c5e9fa488e5514a4e25a661e0433cc858908b2af` (2026-12-07T15:14:07+09:00), engine18812. conditional_checkout12, 나머지 native/권한 동일.
