@@ -51,7 +51,7 @@ class TypedCheckoutTests(unittest.TestCase):
         self.temp.cleanup()
 
     def run_choice(self, choice, text="G00000001 결제서 부탁합니다. 결제서 없이는 구매하지 않을게요.",
-                   timeout=30, *, rows=None, target_skus=(), native_result=None, candidates=None):
+                   timeout=30, *, rows=None, target_skus=(), native_result=None, candidates=None, validation_audit=None):
         rows = [dict(ROW)] if rows is None else rows
         outer = self
         class Model:
@@ -74,12 +74,37 @@ class TypedCheckoutTests(unittest.TestCase):
                 return deepcopy(native_result)
             return {"reply": "검증 결과", "data": {"payment_request": {"status": "not_issued"}}}
         model = Model()
-        tool = ConditionalCheckout(native, clock=lambda:1000, authority=self.authority, candidates=candidates)
+        tool = ConditionalCheckout(native, clock=lambda:1000, authority=self.authority, candidates=candidates, validation_audit=validation_audit)
         self.checkout = tool
         answer = tool.answer(text, model, timeout=timeout, model_timeout=8, public_text=text,
                              broker={"right": "x"*43, "commit": "client-controlled-commit"}, target_skus=target_skus)
         self.assertEqual(model.calls, 1)
         return answer, tool
+
+    def test_invalid_condition_retains_private_evidence_and_never_executes(self):
+        audit=self.root/'decision-validation-private.jsonl'
+        choice=decision()
+        choice['conditions']=[{'source_span':'결제서 부탁합니다','kind':'manufacturer_expiry','operator':'eq','value':'unknown'}]
+        with self.assertRaisesRegex(ValueError,'invalid structured requirement'):
+            self.run_choice(choice,validation_audit=audit)
+        self.assertEqual([x['op'] for x in self.calls],['prepare'])
+        self.assertEqual(len(self.model_options),1)
+        self.assertEqual(self.checkout.last_metrics['validation_error_code'],'invalid_structured_requirement')
+        self.assertEqual(self.checkout.last_metrics['validation_step'],'typed_decision')
+        self.assertTrue(self.checkout.last_metrics['validation_audit_saved'])
+        self.assertEqual(audit.stat().st_mode&0o777,0o600)
+        saved=json.loads(audit.read_text())
+        self.assertEqual(json.loads(saved['raw_model_output']),choice)
+        self.assertNotIn('raw_model_output',self.checkout.last_metrics)
+
+    def test_unsafe_audit_file_cannot_change_validation_or_run_financial_tool(self):
+        audit=self.root/'decision-validation-private.jsonl';audit.write_text('preserved');audit.chmod(0o644)
+        choice=decision();choice['assent_span']='not in inquiry'
+        with self.assertRaisesRegex(ValueError,'unbound document permission'):
+            self.run_choice(choice,validation_audit=audit)
+        self.assertEqual(audit.read_text(),'preserved')
+        self.assertFalse(self.checkout.last_metrics['validation_audit_saved'])
+        self.assertEqual([x['op'] for x in self.calls],['prepare'])
 
     def test_single_character_product_span_is_valid_but_empty_or_unbound_is_not(self):
         d=decision('hold');d['item']=None;d['assent_span']=None;d['target']={'kind':'product','sku':None,'label':'차'}

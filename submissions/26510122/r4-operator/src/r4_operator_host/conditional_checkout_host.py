@@ -3,6 +3,10 @@ from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 import json
 import math
+import os
+from pathlib import Path
+import stat
+from hashlib import sha256
 import re
 from time import monotonic, time
 
@@ -210,10 +214,36 @@ def attach_alternative_offers(result, decision, prepared, rows, now):
         result["reply"]+="\n"+"\n".join(lines)
 
 
+KNOWN_VALIDATION_ERRORS = frozenset(('duplicate model key', 'invalid compact action', 'invalid compact decision fields', 'invalid compact facts', 'invalid compact information list', 'invalid compact requirement', 'invalid compact requirements', 'invalid compact target', 'invalid compact title fact', 'invalid conditions', 'invalid information reference', 'invalid information references', 'invalid information relation', 'invalid model decision fields', 'invalid model decision size', 'invalid model decision value', 'invalid negotiated reference', 'invalid product reference', 'invalid structured requirement', 'invalid target', 'invalid target kind', 'invalid title facts', 'missing structured document permission', 'model decision must be an object', 'nonempty nonproduct target', 'unbound document permission', 'unbound exact target', 'unbound product target', 'unbound title fact', 'unprepared information reference', 'unprepared payment reference', 'unprepared row reference'))
+
+def record_validation_failure(path, raw, inquiry, metrics, now):
+    """Private failure evidence only; public metrics contain fixed error codes."""
+    if path is None:return False
+    try:
+        path=Path(path);parent=path.parent
+        if path.name!='decision-validation-private.jsonl' or parent.resolve(strict=True)!=parent:return False
+        info=parent.stat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o700:return False
+        record={'at':now,'inquiry_sha256':sha256(inquiry.encode()).hexdigest(),
+                'validation_step':metrics['validation_step'],'validation_error_code':metrics['validation_error_code'],
+                'raw_model_output':raw if isinstance(raw,str) and len(raw)<=24000 else None}
+        data=(json.dumps(record,ensure_ascii=False)+'\n').encode()
+        if len(data)>160000:return False
+        fd=os.open(path,os.O_APPEND|os.O_CREAT|os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+        try:
+            info=os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_nlink!=1
+                    or stat.S_IMODE(info.st_mode)!=0o600 or info.st_size>16*1024*1024):return False
+            return os.write(fd,data)==len(data)
+        finally:os.close(fd)
+    except (OSError,ValueError,TypeError):return False
+
+
 class ConditionalCheckout:
-    def __init__(self, invoke, *, clock=time, authority=None, candidates=None, referrals=None):
+    def __init__(self, invoke, *, clock=time, authority=None, candidates=None, referrals=None, validation_audit=None):
         self.invoke, self.clock = invoke, clock
         self.referrals = referrals
+        self.validation_audit = validation_audit
         self.candidates = candidates
         self.authority = authority or getattr(invoke, "authority", None)
         self.last_decision = None
@@ -297,9 +327,22 @@ class ConditionalCheckout:
             self.last_metrics["model_seconds"] = round(monotonic() - model_started, 3)
         self.last_stage = "decision_validation"
         from referral_service_host import extract_selection,attach_selection
-        raw_decision, referral_selection = extract_selection(raw)
-        canonical, schema = expand(raw_decision, rows)
-        decision, reply = typed_decision(canonical, public_text, rows)
+        self.last_metrics['model_output_bytes']=len(raw.encode('utf-8')) if isinstance(raw,str) else 0
+        validation_step='extract_selection'
+        try:
+            raw_decision, referral_selection = extract_selection(raw)
+            validation_step='expand'
+            canonical, schema = expand(raw_decision, rows)
+            validation_step='typed_decision'
+            decision, reply = typed_decision(canonical, public_text, rows)
+        except ValueError as error:
+            message=str(error)
+            code=('invalid_json' if isinstance(error,json.JSONDecodeError) else
+                  message.replace(' ','_') if message in KNOWN_VALIDATION_ERRORS else 'invalid_decision')
+            self.last_metrics.update(validation_step=validation_step,validation_error_code=code)
+            self.last_metrics['validation_audit_saved']=record_validation_failure(
+                self.validation_audit,raw,public_text,self.last_metrics,self.clock())
+            raise
         self.last_metrics.update(decision_schema=schema, model_output_bytes=len(raw.encode("utf-8")),
                                  condition_count=len(decision["conditions"]), info_count=len(decision["info_items"]))
         if not scope["complete"] and decision["inventory_match"] == "no_candidate":

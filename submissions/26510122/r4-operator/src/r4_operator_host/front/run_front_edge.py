@@ -84,10 +84,10 @@ def pinned_forum_validator(official,root,bundle,record):
   return True
  return validate
 
-def conditional_request_factory(source_factory,conditional,invoke,candidates,referrals=None):
+def conditional_request_factory(source_factory,conditional,invoke,candidates,referrals=None,validation_audit=None):
  def factory(execute):
   scope=source_factory(execute)
-  scope.conditional_checkout=conditional.ConditionalCheckout(invoke,candidates=candidates,referrals=referrals)
+  scope.conditional_checkout=conditional.ConditionalCheckout(invoke,candidates=candidates,referrals=referrals,validation_audit=validation_audit)
   return scope
  return factory
 
@@ -155,7 +155,7 @@ def assemble(official,op,bundle,pin,ctx,model,*,trace=None,old_request=None,opti
   if 'referral_market' in auxiliary:
    referral_module=load('verified_referral_service_host',bundle/'referral_service_host.py')
    referral_candidates=referral_module.ReferralCandidates(root/'state/r4-referrals/referrals.sqlite3')
-  options={**options,'catalogue_source_factory':conditional_request_factory(options['catalogue_source_factory'],conditional,invoke,inventory_candidates,referral_candidates)}
+  options={**options,'catalogue_source_factory':conditional_request_factory(options['catalogue_source_factory'],conditional,invoke,inventory_candidates,referral_candidates,op/'runtime/a2a-host/decision-validation-private.jsonl')}
  state_db=None;task_store=None
  if persistent_engine and host_state_db is None:raise ValueError('persistent engine requires private HOST database')
  if host_state_db is not None:
