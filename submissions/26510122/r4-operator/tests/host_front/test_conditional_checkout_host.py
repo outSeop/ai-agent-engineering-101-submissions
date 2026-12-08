@@ -99,12 +99,26 @@ class TypedCheckoutTests(unittest.TestCase):
 
     def test_unsafe_audit_file_cannot_change_validation_or_run_financial_tool(self):
         audit=self.root/'decision-validation-private.jsonl';audit.write_text('preserved');audit.chmod(0o644)
-        choice=decision();choice['assent_span']='not in inquiry'
-        with self.assertRaisesRegex(ValueError,'unbound document permission'):
+        choice=decision();choice['conditions']=[{'source_span':'결제서 부탁합니다','kind':'manufacturer_expiry','operator':'eq','value':'unknown'}]
+        with self.assertRaisesRegex(ValueError,'invalid structured requirement'):
             self.run_choice(choice,validation_audit=audit)
         self.assertEqual(audit.read_text(),'preserved')
         self.assertFalse(self.checkout.last_metrics['validation_audit_saved'])
         self.assertEqual([x['op'] for x in self.calls],['prepare'])
+
+    def test_paraphrased_assent_keeps_verified_product_choice_read_only(self):
+        audit=self.root/'decision-validation-private.jsonl'
+        choice=decision();choice['assent_span']='결제서 부탁해요'
+        choice['conditions']=[{'source_span':'결제서 부탁합니다','kind':'manufacturer_expiry','operator':'eq','value':True}]
+        answer,lane=self.run_choice(choice,validation_audit=audit)
+        self.assertEqual(answer['data']['payment_request'],{'status':'not_issued'})
+        self.assertEqual(lane.last_decision['action'],'hold')
+        self.assertEqual(lane.last_decision['item'],choice['item'])
+        self.assertEqual(lane.last_decision['conditions'],[{'kind':'manufacturer_expiry','operator':'eq','value':True}])
+        self.assertTrue(lane.last_metrics['consent_binding_read_only_hold'])
+        self.assertEqual(lane.last_metrics['requested_model_action'],'conditional_quote')
+        self.assertEqual([x['op'] for x in self.calls],['prepare','execute'])
+        self.assertEqual(self.calls[-1]['decision']['action'],'hold')
 
     def test_single_character_product_span_is_valid_but_empty_or_unbound_is_not(self):
         d=decision('hold');d['item']=None;d['assent_span']=None;d['target']={'kind':'product','sku':None,'label':'차'}
@@ -193,13 +207,22 @@ class TypedCheckoutTests(unittest.TestCase):
         raw={"a":"quote","i":0,"show":[[0,"match"]],"t":["product","합성 용기"],
              "alt":False,"ok":True,"c":[],"s":"결제서를 주세요"}
         for changed in [dict(raw,i=-1),dict(raw,i=True),dict(raw,i=1),dict(raw,i=[0,None]),
-                        dict(raw,i=[0,1]),dict(raw,s="위조된 허가"),dict(raw,ok="true"),
+                        dict(raw,i=[0,1]),dict(raw,ok="true"),
                         dict(raw,f=[[0,"count",20,"없는 제목"]])]:
             with self.subTest(changed=changed):
                 self.calls.clear()
                 with self.assertRaises((ValueError,TypeError)):
                     self.run_choice(changed,"합성 용기 결제서를 주세요")
                 self.assertEqual([x["op"] for x in self.calls],["prepare"])
+
+    def test_unbound_compact_assent_can_only_render_the_model_choice_read_only(self):
+        raw={'a':'quote','i':0,'show':[[0,'match']],'t':['exact_sku','G00000001'],
+             'alt':False,'ok':True,'c':[],'s':'위조된 허가'}
+        answer,lane=self.run_choice(raw)
+        self.assertEqual(answer['data']['payment_request'],{'status':'not_issued'})
+        self.assertEqual(lane.last_decision['action'],'hold')
+        self.assertEqual(self.calls[-1]['decision']['action'],'hold')
+        self.assertTrue(lane.last_metrics['consent_binding_read_only_hold'])
 
     def test_duplicate_compact_json_keys_are_rejected(self):
         from decision_wire import expand
@@ -272,8 +295,8 @@ class TypedCheckoutTests(unittest.TestCase):
         self.run_choice(d, "G00000001 4,500원에 결제서 부탁합니다.")
         self.assertEqual(self.calls[-1]["decision"]["conditions"], [{"kind":"price_credits","operator":"eq","value":4500}])
 
-    def test_missing_literal_permission_or_requirement_is_rejected_before_execution(self):
-        for change in ({"assent_span": "없는 발급 의사"}, {"conditions": [{"kind":"price_credits","operator":"lte","value":4500,"source_span":"없는 상한"}]}):
+    def test_unbound_requirement_is_rejected_before_execution(self):
+        for change in ({"conditions": [{"kind":"price_credits","operator":"lte","value":4500,"source_span":"없는 상한"}]},):
             with self.subTest(change=change):
                 self.calls.clear()
                 with self.assertRaises(ValueError):self.run_choice(decision() | change)

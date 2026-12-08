@@ -38,11 +38,18 @@ t: ["product",short verbatim positive product phrase from inquiry], ["exact_sku"
 alt: boolean permission to show alternatives.
 ok: boolean: all mandatory conditions for the selected document are encoded, NOT that they are proven. If a global condition remains unresolved, false.
 c: up to 16 [verbatim inquiry span,kind,operator,value]. kind: stock,expiry,wrap,manufacturer with eq,true; seconds with gte,integer seconds; count,grams with eq/gte/lte,positive integer; grade with eq,A/B/C; price with eq/lte,positive FINAL PRODUCT PRICE after benefits and before buyer fees; other with null,null for unsupported requirements. Colloquial 원 means credits. All-in gas-inclusive cost and explicit numeric capacity bounds remain other. Do not guess or drop hard requirements. SHOW name, grade, quantity, expiry or price is information, not a hard requirement. An acknowledgement or question about a shown price is not automatically a price equality condition.
-s: one CONTIGUOUS EXACT substring of the current inquiry granting permission to issue, or null. Never concatenate separate clauses or add ellipses; when several clauses grant permission, copy one complete explicit clause verbatim. Never infer permission from a product reference or from permission to show substitutes.
-f (optional): up to 6 [row index,"count"|"grams",positive integer,verbatim title fragment <=80 chars]. Use only when quantity evidence is needed; tools verify unchanged title provenance, not semantics. Listing count/weight does not prove individual wrapping or a physical label. Ordinary portable use does not request photographs. Keep genuinely mandatory wrapping/proof conditions. Market expiry suffices for expiry information; manufacturer proof is needed only if explicitly demanded.
+s: prefer a ZERO-BASED integer index into source_fragments for a fragment granting CURRENT permission to issue, or null. These are all verbatim text fragments, NOT preapproved permissions: you judge negation, quotations, history and conditions. Never select a refusal or quoted/historical instruction. Legacy exact substring strings remain supported, but never paraphrase their wording or politeness. Do not infer permission from product references or permission to show substitutes.
+f (optional): up to 6 [row index,"count"|"grams",positive integer,verbatim title fragment <=80 chars]. Use only when quantity evidence is needed; tools verify unchanged title provenance, not semantics. Listing count/weight does not prove individual wrapping or a physical label. Ordinary portable use does not request photographs. Keep genuinely mandatory wrapping/proof conditions. Market expiry suffices for ordinary expiry information. Actual/package/manufacturer label expiry is a separate source. If the buyer contrasts actual expiry with market expiry and makes the document conditional on checks, encode manufacturer eq true even when asked as a question; never drop it and issue. An unverified requirement still uses true, not unknown/null/text: the TOOL returns unknown and holds the document. Unknown proof does not set ok=false if all requirements are encoded. Show verified grade/price/market expiry while held and explain that label expiry remains unverified. An explicit waiver of manufacturer proof removes that requirement; market expiry may then suffice. Do not invent a label date.
 m (optional): "match"|"no_candidate"|"unknown", default unknown. Packaging uncertainty is not missing stock. no_candidate only after reviewing all rows with no fit.
 r (optional): short nonproduct clarification; empty/omitted for product turns. Never fabricate stock, payment, warranty or refund results.
 """
+
+
+def source_fragments(text):
+    """Mechanical punctuation splits only. The model judges every fragment."""
+    parts=[match.group(0).strip() for match in re.finditer(r'[^.!?。\n]+[.!?。]?',text)]
+    parts=[part for part in parts if part]
+    return parts if len(parts)<=32 and sum(map(len,parts))<=8000 else []
 
 
 def positive(value):
@@ -214,7 +221,7 @@ def attach_alternative_offers(result, decision, prepared, rows, now):
         result["reply"]+="\n"+"\n".join(lines)
 
 
-KNOWN_VALIDATION_ERRORS = frozenset(('duplicate model key', 'invalid compact action', 'invalid compact decision fields', 'invalid compact facts', 'invalid compact information list', 'invalid compact requirement', 'invalid compact requirements', 'invalid compact target', 'invalid compact title fact', 'invalid conditions', 'invalid information reference', 'invalid information references', 'invalid information relation', 'invalid model decision fields', 'invalid model decision size', 'invalid model decision value', 'invalid negotiated reference', 'invalid product reference', 'invalid structured requirement', 'invalid target', 'invalid target kind', 'invalid title facts', 'missing structured document permission', 'model decision must be an object', 'nonempty nonproduct target', 'unbound document permission', 'unbound exact target', 'unbound product target', 'unbound title fact', 'unprepared information reference', 'unprepared payment reference', 'unprepared row reference'))
+KNOWN_VALIDATION_ERRORS = frozenset(('duplicate model key', 'invalid compact action', 'invalid compact decision fields', 'invalid compact facts', 'invalid compact information list', 'invalid compact requirement', 'invalid compact requirements', 'invalid compact target', 'invalid compact title fact', 'invalid conditions', 'invalid information reference', 'invalid information references', 'invalid information relation', 'invalid model decision fields', 'invalid model decision size', 'invalid model decision value', 'invalid negotiated reference', 'invalid product reference', 'invalid structured requirement', 'invalid target', 'invalid target kind', 'invalid title facts', 'missing structured document permission', 'model decision must be an object', 'nonempty nonproduct target', 'unbound document permission', 'unbound document permission reference', 'unbound exact target', 'unbound product target', 'unbound title fact', 'unprepared information reference', 'unprepared payment reference', 'unprepared row reference'))
 
 def record_validation_failure(path, raw, inquiry, metrics, now):
     """Private failure evidence only; public metrics contain fixed error codes."""
@@ -298,7 +305,8 @@ class ConditionalCheckout:
         alternatives={str(index):row["price_credits"]-row["price_credits"]//100 for index,row in enumerate(rows)
                       if row["grade"]=="C" and row["min_price_credits"]<=row["price_credits"]-row["price_credits"]//100<row["price_credits"]}
         partner_offers = self.referrals.read(self.clock()) if self.referrals is not None else []
-        payload = json.dumps({"inquiry": public_text, "as_of": prepared["observed_at"],
+        fragments=source_fragments(public_text)
+        payload = json.dumps({"inquiry": public_text, "source_fragments": fragments, "as_of": prepared["observed_at"],
                               "prior_product_focus": sorted(target_skus), "search_scope": public_scope, "row_columns": ROW_COLUMNS,
                               "stock_profiles": profile_rows, "alternative_prices": alternatives, "partner_offers": partner_offers,
                               "rows": [[row[column] for column in ROW_COLUMNS] for row in rows]},
@@ -332,7 +340,7 @@ class ConditionalCheckout:
         try:
             raw_decision, referral_selection = extract_selection(raw)
             validation_step='expand'
-            canonical, schema = expand(raw_decision, rows)
+            canonical, schema = expand(raw_decision, rows, fragments)
             validation_step='typed_decision'
             decision, reply = typed_decision(canonical, public_text, rows)
         except ValueError as error:
@@ -342,7 +350,14 @@ class ConditionalCheckout:
             self.last_metrics.update(validation_step=validation_step,validation_error_code=code)
             self.last_metrics['validation_audit_saved']=record_validation_failure(
                 self.validation_audit,raw,public_text,self.last_metrics,self.clock())
-            raise
+            if validation_step=='typed_decision' and message=='unbound document permission':
+                held=json.loads(canonical)
+                self.last_metrics['requested_model_action']=held['action']
+                held['action']='hold';held['assent_span']=None
+                decision,reply=typed_decision(json.dumps(held,ensure_ascii=False),public_text,rows)
+                self.last_metrics['consent_binding_read_only_hold']=True
+            else:
+                raise
         self.last_metrics.update(decision_schema=schema, model_output_bytes=len(raw.encode("utf-8")),
                                  condition_count=len(decision["conditions"]), info_count=len(decision["info_items"]))
         if not scope["complete"] and decision["inventory_match"] == "no_candidate":

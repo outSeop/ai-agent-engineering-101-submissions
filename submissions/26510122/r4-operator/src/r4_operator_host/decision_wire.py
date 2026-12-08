@@ -19,7 +19,7 @@ def unique(pairs):
         result[key]=value
     return result
 
-def expand(raw, rows):
+def expand(raw, rows, source_fragments=()):
     if not isinstance(raw,str) or len(raw)>24000:raise ValueError("invalid model decision size")
     value=json.loads(raw,object_pairs_hook=unique)
     if not isinstance(value,dict):raise ValueError("model decision must be an object")
@@ -73,10 +73,15 @@ def expand(raw, rows):
         if type(entry) is not list or len(entry)!=4 or type(entry[1]) is not str or entry[1] not in FACTS:
             raise ValueError("invalid compact title fact")
         title_facts.append(dict(sku=row(entry[0])["sku"],kind=FACTS[entry[1]],value=entry[2],evidence=entry[3]))
+    assent=value["s"];span_reference=type(assent) is int
+    if isinstance(assent,(int,float)):
+        if not span_reference or not 0<=assent<len(source_fragments):
+            raise ValueError("unbound document permission reference")
+        assent=source_fragments[assent]
     actions={"hold":"hold","quote":"conditional_quote"}
     if type(value["a"]) is not str or value["a"] not in actions:raise ValueError("invalid compact action")
     result={"action":actions[value["a"]],"item":item,"info_items":info_items,"target":canonical_target,
             "allow_alternatives":value["alt"],"conditions_complete":value["ok"],"conditions":expanded,
-            "inventory_match":value.get("m","unknown"),"assent_span":value["s"],
+            "inventory_match":value.get("m","unknown"),"assent_span":assent,
             "title_facts":title_facts,"reply":value.get("r","")}
-    return json.dumps(result,ensure_ascii=False,allow_nan=False),"compact-v1"
+    return json.dumps(result,ensure_ascii=False,allow_nan=False),("compact-v2" if span_reference else "compact-v1")
