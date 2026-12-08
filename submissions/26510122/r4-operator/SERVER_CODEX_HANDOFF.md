@@ -1,3 +1,13 @@
+# 2026-12-09 초코무초 검증 경로 보완
+
+- 현재 engine release `b78807d5aa23a13759cc52d68a25f8c29c1dfb2b1bc85e4bbae6b9bd6bb87bf5` (2026-12-09T04:31:27+09:00). router는 기존1b08c0f… 유지. 원 본체/worker/광고/forged native17·13·18 그대로.
+- 모델이 s에 source_fragments 번호를 선택하고 도구가 원문을 그대로 연결(compact-v2). 원문 의미·동의 판단은 모델. bool/float/음수/범위 밖 거부, 구 형식 지원.
+- 잘못 복사한 레거시 동의는 발급 거부+검증된 모델 상품/조건을 hold로만 안내. 제조사 소비기한 요구는 시장 기한으로 대체하지 않음. 고객이 명시 수락한 경우645 결제권 경로 확인.
+- 검증 code/step 기록. 원본 실패 모델 출력은 runtime/a2a-host/decision-validation-private.jsonl(0600)에만 저장, 외부·Git 출력 금지.01:10 과거 모델 원문은 없어 당시 정확한 실패 필드 미확정.
+- 실제 수업 모델 합성4유형의 서명/보류 확인. 합성 재생0API, 실제 호출 총12회.45초 시간 초과2건도 보존했고 지연 해결로 보고하지 않음.
+- GetTask241·서명14·미정산8·DB/지갑/매입/10%처분가/광고 보존. 본체cold/assemble/ASGI3+기존기대실패/HOST136+별도1 통과. 실제 재문의 적용직후0.
+- 상세 R4_CHOCO_VALIDATION_20261209.md, evidence/20261209-chocomucho-validation/.
+
 # 2026-12-08 본체 종료 복구
 
 - 현재 engine/router release `1b08c0f7636530a97308c49233d97c0f72da5765a90adb43c3d3bd553df45384`. 기존 포트18812/18811. 본체/worker/engine/router active, 내부·외부 카드200.
