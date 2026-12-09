@@ -519,9 +519,10 @@ class Broker:
                 self.model_used = bool(getattr(self.model, "calls", False))
                 data = answer.get("data")
                 signed = isinstance(data, dict) and isinstance(data.get("checkout_jwt"), str) and bool(data["checkout_jwt"])
-                result_kind = "signed_checkout" if signed else "conditional_checkout_hold"
+                reused = signed and data.get("original_contract_reused") is True
+                result_kind = "existing_checkout_replayed" if reused else "signed_checkout" if signed else "conditional_checkout_hold"
                 event("tool", {"action": "conditional_checkout", "validation": result_kind,
-                               "customer_channel": "signed_checkout" if signed else "customer_text",
+                               "customer_channel": "existing_checkout_replayed" if reused else "signed_checkout" if signed else "customer_text",
                                "decision_metrics": dict(getattr(conditional, "last_metrics", {}))})
                 summary = getattr(conditional, "last_decision", None) or {}
                 event("model", {"action": "conditional_product_selection", "Model_calls": 1,

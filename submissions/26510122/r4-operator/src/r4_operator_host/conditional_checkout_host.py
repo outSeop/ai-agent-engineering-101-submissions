@@ -12,6 +12,7 @@ from time import monotonic, time
 
 from decision_authority_host import DecisionAuthority
 from decision_wire import expand
+from checkout_document_host import document_choice, grade_note
 
 SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 SKU = re.compile(r"[FG][a-fA-F0-9]{8}\Z")
@@ -30,7 +31,7 @@ This shop also offers opt-in shop-to-shop introductions: partner success fee 1 p
 partner_offers are signed nonbinding quotes from consenting independent shops, not our stock. When no fitting owned item is available, you may select one purpose-fitting partner offer using optional ref=[ZERO-BASED partner index,"match"|"alternative"], with a=hold and i=null. Respect alternative exclusions and conditions. This only displays a reference: never claim purchase, introduction, consent, verified current stock or payment. No suitable partner means omit ref. Never forward customer data.
 stock_profiles are offline listing-based use/form hints, not physical packing/spec evidence or customer permission. Shared-use retrieval only supplies candidates. Use purpose and exclusions to decide fit. alternative_prices contains tool-calculated C prices with an extra 1% alternative discount. When the buyer currently authorizes a suitable allowed substitute, select i=[row index,"alt1"], alt=true and show that row as alternative. Do the same when a buyer accepts a previously suggested alternative. Permission to view alone still means hold; never invent an alternative merely to give a discount. Normal exact matches use their regular price.
 Decode rows using row_columns. Refer to a row by its ZERO-BASED index in rows. The tool copies that row's exact SKU, grade and public price; you do not repeat these. search_scope is retrieval coverage, not suitability. An incomplete search cannot prove full absence. prior_product_focus identifies earlier products, not current consent.
-Return ONLY one JSON object with required keys a,i,show,t,alt,ok,c,s; optional f,m,r. No reasoning or prose.
+For questions about a supply certificate grade differing from the sale grade, you may instead return ONLY {"document":{"action":"explain_grades"}}. This explains the two timestamps without claiming an individual document was checked. existing_documents are ownership-verified stored contracts: use ONLY {"document":{"action":"explain"|"replay"|"status","index":ZERO_BASED_INDEX}} for questions about one of them. Replay only when the customer requests the existing document; it never signs a new contract. Never use a name or a claimed prior purchase as ownership. Otherwise return ONLY one JSON object with required keys a,i,show,t,alt,ok,c,s; optional f,m,r. No reasoning or prose.
 a: "hold" or "quote". quote requires ONE selected item and current permission to ISSUE a payment document, including conditional permission after checks. A checkout is not payment or settlement. Information requests, considering buying, historical/quoted requests, cancellation and refusal do not grant permission. Interpret the whole message.
 i: row index, null, or [row index, proposed base price]. Use the public price by giving just the index. A negotiated base price must be within that row's min_price_credits and price_credits. Tools calculate discounts, final price and fees.
 show: up to three [row index,"match"|"alternative"] pairs at public prices. Show known relevant facts even if checkout is held for a separate condition. Do not repeat the same row.
@@ -247,8 +248,9 @@ def record_validation_failure(path, raw, inquiry, metrics, now):
 
 
 class ConditionalCheckout:
-    def __init__(self, invoke, *, clock=time, authority=None, candidates=None, referrals=None, validation_audit=None):
+    def __init__(self, invoke, *, clock=time, authority=None, candidates=None, referrals=None, validation_audit=None, documents=None):
         self.invoke, self.clock = invoke, clock
+        self.documents = documents
         self.referrals = referrals
         self.validation_audit = validation_audit
         self.candidates = candidates
@@ -268,6 +270,7 @@ class ConditionalCheckout:
             if left <= 0:
                 raise TimeoutError("request deadline")
             return left
+        records = self.documents.read(broker.get("right")) if self.documents is not None else []
         prepare_started = monotonic()
         prepared = self.invoke({"op": "prepare"}, timeout=remaining())
         self.last_metrics["prepare_seconds"] = round(monotonic() - prepare_started, 3)
@@ -307,6 +310,7 @@ class ConditionalCheckout:
         partner_offers = self.referrals.read(self.clock()) if self.referrals is not None else []
         fragments=source_fragments(public_text)
         payload = json.dumps({"inquiry": public_text, "source_fragments": fragments, "as_of": prepared["observed_at"],
+                              "existing_documents": self.documents.facts(records) if self.documents is not None else [],
                               "prior_product_focus": sorted(target_skus), "search_scope": public_scope, "row_columns": ROW_COLUMNS,
                               "stock_profiles": profile_rows, "alternative_prices": alternatives, "partner_offers": partner_offers,
                               "rows": [[row[column] for column in ROW_COLUMNS] for row in rows]},
@@ -334,6 +338,11 @@ class ConditionalCheckout:
         finally:
             self.last_metrics["model_seconds"] = round(monotonic() - model_started, 3)
         self.last_stage = "decision_validation"
+        document_answer = document_choice(raw, self.documents, broker.get("right"), records)
+        if document_answer is not None:
+            self.last_metrics.update(document_followup=True, native_reason="existing_document_read_only")
+            self.last_decision={"product_inquiry":True,"action":"document_followup","info_count":0}
+            return document_answer
         from referral_service_host import extract_selection,attach_selection
         self.last_metrics['model_output_bytes']=len(raw.encode('utf-8')) if isinstance(raw,str) else 0
         validation_step='extract_selection'
@@ -393,6 +402,13 @@ class ConditionalCheckout:
         if isinstance(result, dict):
             data = result.get("data", {})
             if isinstance(data, dict):
+                token=data.get("checkout_jwt")
+                if isinstance(token,str) and all(key in data for key in ("sku","grade","price","unit")):
+                    try:note=grade_note(token,data["sku"],data["grade"],data["price"],data["unit"])
+                    except (ValueError,TypeError,KeyError):
+                        note=""
+                        self.last_metrics["document_note_unavailable"]=True
+                    if note and isinstance(result.get("reply"),str):result["reply"]+="\n"+note
                 self.last_metrics["native_reason"] = data.get("reason")
                 # Display only the unchanged native verified fact, never a
                 # title-inferred manufacturer date or a new payment amount.
